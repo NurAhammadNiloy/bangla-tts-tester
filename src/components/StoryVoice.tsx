@@ -14,7 +14,7 @@ import { groupVoices, voiceInfo } from "@/lib/voices";
 const SESSION = "golpo.voice.session.v1";
 const RATE = 24000;
 const TEST_CHUNKS = 6;
-const COLORS = ["#f4b13e", "#5b8def", "#e0607e", "#2fb59a", "#a879e6", "#ef8a4a", "#58b8d6", "#c9a227"];
+const COLORS = ["#6b6b70", "#2f6f8f", "#a04a5e", "#3f7d5a", "#7a5aa6", "#9a6a2f", "#2f7f7a", "#8a7a3a"];
 const noSubscribe = () => () => {};
 
 type ClipState = "todo" | "making" | "done" | "error";
@@ -293,7 +293,7 @@ function StoryVoiceApp() {
   return (
     <div className="mx-auto w-full max-w-2xl px-4 pb-24 pt-5 sm:pt-8">
       <header className="mb-7">
-        <h1 className="font-display text-[2.6rem] font-extrabold leading-[1.05] tracking-tight sm:text-5xl">গল্প থেকে কণ্ঠ</h1>
+        <h1 className="story-text text-[2.4rem] font-medium leading-[1.15] sm:text-5xl">গল্প থেকে কণ্ঠ</h1>
         <p className="mt-2 max-w-md text-[15px] text-muted">Paste a Bangla story. Each character speaks in their own voice, and you get the whole story as one audio file.</p>
       </header>
 
@@ -333,7 +333,7 @@ function StoryVoiceApp() {
         </div>
       ) : (
         <div className="mb-4 flex items-center gap-2 text-sm text-muted">
-          <span className="text-ok">●</span> Key saved on this device
+          <span className="h-2 w-2 rounded-full bg-ok" aria-hidden /> Key saved on this device
           <button type="button" onClick={() => setEditKey(true)} className="ml-1 underline">
             change
           </button>
@@ -385,9 +385,9 @@ function StoryVoiceApp() {
                 key={p.id}
                 type="button"
                 onClick={() => setPresetId(p.id)}
-                className={`rounded-full border px-3 py-1 text-xs font-semibold ${p.id === presetId ? "chip-on" : "chip-off"}`}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium ${p.id === presetId ? "chip-on" : "chip-off"}`}
               >
-                {p.emoji} {p.label}
+                {p.label}
               </button>
             ))}
             <Info title="Story mood">Sets how everyone speaks (tone, pace, feeling). Changing it means lines are recorded again.</Info>
@@ -477,7 +477,7 @@ function StoryVoiceApp() {
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-surface-2">
-                <div className="h-full bg-accent transition-all" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+                <div className="h-full bg-rec transition-all" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
               </div>
               <button type="button" onClick={() => (stopRef.current = true)} className="btn-secondary mt-3">
                 Stop
@@ -529,8 +529,8 @@ function fmt(s: number) {
 function StepTitle({ n, title, info }: { n: number; title: string; info: string }) {
   return (
     <div className="mb-3 flex items-center gap-2.5">
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-sm font-extrabold text-accent-ink">{n}</span>
-      <h2 className="font-display text-lg font-bold">{title}</h2>
+      <span className="text-sm font-semibold tabular-nums text-muted">{n}</span>
+      <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
       <Info title={title}>{info}</Info>
     </div>
   );
@@ -560,8 +560,8 @@ function CharacterRow(props: {
         onClick={props.onPlayOwn}
         disabled={props.makingOwn || props.lines === 0}
         aria-label={`Play ${c.name}'s first line`}
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg text-accent-ink disabled:opacity-60"
-        style={{ background: props.color }}
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 text-base disabled:opacity-60"
+        style={{ borderColor: props.color, color: props.playingOwn ? "var(--rec)" : props.color }}
       >
         {props.makingOwn ? "…" : props.playingOwn ? "■" : "▶"}
       </button>
@@ -576,7 +576,7 @@ function CharacterRow(props: {
           value={voice}
           onChange={(e) => props.onVoice(e.target.value)}
           aria-label={`Voice for ${c.name}`}
-          className="max-w-[9.5rem] rounded-lg border border-line bg-bg px-2 py-1.5 text-sm"
+          className="max-w-[8rem] rounded-lg border border-line bg-bg px-2 py-1.5 text-sm"
         >
           {order
             .filter((g) => groups[g].length)

@@ -6,34 +6,38 @@
  * as the highlighted subtitle word in the videos, so the app looks like its output.
  */
 :root {
-  --bg: #f3f2fa;
+  /* Golpo Voice: a quiet recording-studio look. Neutral paper and ink; one red
+     "on air" accent used only for recording/playing, never as decoration. */
+  --bg: #fafaf9;
   --surface: #ffffff;
-  --surface-2: #ecebf6;
-  --line: #dcdaee;
-  --ink: #1a1d3b;
-  --muted: #5e6189;
-  --accent: #f4b13e;
-  --accent-strong: #a86a00; /* accent as text on light surfaces (AA) */
-  --accent-ink: #1a1d3b; /* text on accent fills */
-  --ok: #1f9e83;
-  --bad: #c43d55;
-  --glow: rgba(244, 177, 62, 0.18);
+  --surface-2: #f0f0ee;
+  --line: #e3e3df;
+  --ink: #171717;
+  --muted: #66666b;
+  --accent: #171717; /* main buttons are ink, not colour */
+  --accent-strong: #171717;
+  --accent-ink: #ffffff;
+  --rec: #d1342b;
+  --ok: #1d7a55;
+  --bad: #c0362c;
+  --glow: transparent;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12162e;
-    --surface: #1b2142;
-    --surface-2: #252c55;
-    --line: #343d6e;
-    --ink: #ece9f7;
-    --muted: #a3a6c7;
-    --accent: #f4b13e;
-    --accent-strong: #f6c063;
-    --accent-ink: #1a1d3b;
-    --ok: #3cc4a6;
-    --bad: #f07a8a;
-    --glow: rgba(244, 177, 62, 0.14);
+    --bg: #141414;
+    --surface: #1b1b1b;
+    --surface-2: #232323;
+    --line: #2f2f2f;
+    --ink: #ededeb;
+    --muted: #9d9d9a;
+    --accent: #ededeb;
+    --accent-strong: #ededeb;
+    --accent-ink: #141414;
+    --rec: #ef5a4f;
+    --ok: #4fb88a;
+    --bad: #ef6b60;
+    --glow: transparent;
   }
 }
 
@@ -49,6 +53,7 @@
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
   --color-accent-ink: var(--accent-ink);
+  --color-rec: var(--rec);
   --color-ok: var(--ok);
   --color-bad: var(--bad);
   --font-sans: "Hind Siliguri", ui-sans-serif, system-ui, "Segoe UI", "Noto Sans Bengali", "Nirmala UI", sans-serif;
@@ -100,20 +105,19 @@ h3 {
 
 @layer components {
   .input {
-    @apply w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-base text-ink outline-none transition
-      placeholder:text-muted/70 focus:border-accent focus:ring-4 focus:ring-accent/20;
+    @apply w-full rounded-lg border border-line bg-surface px-3.5 py-2.5 text-base text-ink outline-none transition
+      placeholder:text-muted/70 focus:border-ink focus:ring-2 focus:ring-ink/15;
   }
   .label {
     @apply mb-1.5 flex items-center text-sm font-semibold text-ink;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-accent-ink
-      shadow-[0_6px_20px_-8px_var(--accent)] transition hover:brightness-105 active:translate-y-px
-      disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-ink
+      transition hover:opacity-90 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-40;
   }
   .btn-secondary {
-    @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-3.5 py-2 text-sm
-      font-semibold text-ink transition hover:border-accent disabled:opacity-40;
+    @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-line bg-surface px-3.5 py-2 text-sm
+      font-semibold text-ink transition hover:border-ink disabled:opacity-40;
   }
   .chip-on {
     @apply border-accent bg-accent text-accent-ink;
