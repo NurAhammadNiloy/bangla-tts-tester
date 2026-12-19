@@ -60,8 +60,8 @@ describe("planChunks and casting", () => {
   it("merges same speaker in a paragraph and pauses longer between paragraphs", () => {
     const ch = planChunks(sc);
     expect(ch.map((c) => c.speaker)).toEqual(["narrator", "narrator", "narrator", "amma"]);
-    expect(ch[0].pauseAfterMs).toBe(700);
-    expect(ch[2].pauseAfterMs).toBe(300);
+    expect(ch[0].pauseAfterMs).toBe(300);
+    expect(ch[2].pauseAfterMs).toBe(150);
     expect(ch[3].pauseAfterMs).toBe(0);
   });
   it("gives different, gender-matched voices that exist", () => {

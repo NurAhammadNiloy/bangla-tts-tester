@@ -178,7 +178,7 @@ export function planChunks(script: Script, maxChars = 600): Chunk[] {
   out.forEach((c, i) => {
     const next = out[i + 1];
     const endPara = script.segments[c.segIds[c.segIds.length - 1]].para;
-    c.pauseAfterMs = !next ? 0 : script.segments[next.segIds[0]].para !== endPara ? 700 : 300;
+    c.pauseAfterMs = !next ? 0 : script.segments[next.segIds[0]].para !== endPara ? 300 : 150;
   });
   return out;
 }
