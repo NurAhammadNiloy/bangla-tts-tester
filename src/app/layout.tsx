@@ -31,13 +31,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         {/* eslint-disable-next-line @next/next/no-page-custom-font -- Bangla fonts for every page, loaded at runtime */}
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;700;800&family=Hind+Siliguri:wght@400;500;600;700&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@600;700;800&family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Serif+Bengali:wght@400;500&display=swap"
         />
       </head>
       <body className="flex min-h-full flex-col">
         <Nav />
         {children}
-        <div aria-hidden className="h-16 shrink-0 sm:hidden" />
       </body>
     </html>
   );

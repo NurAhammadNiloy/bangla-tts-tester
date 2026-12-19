@@ -1,0 +1,600 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import Info from "@/components/Info";
+import { toWav } from "@/lib/audio/mix/wav";
+import type { SpeechModel } from "@/lib/openrouter/types";
+import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
+import { castVoices, directionFor, planChunks, type Character, type Chunk, type Script } from "@/lib/storyScript";
+import { clipStore, readySampleUrl, shortHash } from "@/lib/voicePreview";
+import { STYLE_PRESETS, pickDefaultSpeechModel } from "@/lib/voiceDirector";
+import { groupVoices, voiceInfo } from "@/lib/voices";
+
+const SESSION = "golpo.voice.session.v1";
+const RATE = 24000;
+const TEST_CHUNKS = 6;
+const COLORS = ["#f4b13e", "#5b8def", "#e0607e", "#2fb59a", "#a879e6", "#ef8a4a", "#58b8d6", "#c9a227"];
+const noSubscribe = () => () => {};
+
+type ClipState = "todo" | "making" | "done" | "error";
+interface Session {
+  story: string;
+  script: Script | null;
+  voices: Record<string, string>;
+  presetId: string;
+}
+
+function loadSession(): Session | null {
+  try {
+    const raw = localStorage.getItem(SESSION);
+    return raw ? (JSON.parse(raw) as Session) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Rendered only in the browser: the story, key and recordings live in this browser's storage. */
+export default function StoryVoice() {
+  const client = useSyncExternalStore(noSubscribe, () => true, () => false);
+  return client ? <StoryVoiceApp /> : <div className="mx-auto w-full max-w-2xl px-4 pt-8 text-sm text-muted">Loading…</div>;
+}
+
+function StoryVoiceApp() {
+  /* ---------------- key ---------------- */
+  const savedKey = useSyncExternalStore(noSubscribe, getKey, () => "");
+  const [typedKey, setTypedKey] = useState<string | null>(null);
+  const [, bump] = useState(0);
+  const apiKey = (typedKey ?? savedKey).trim();
+  const keySaved = apiKey !== "" && savedKey === apiKey;
+  const [editKey, setEditKey] = useState(false);
+
+  /* ---------------- models ---------------- */
+  const [model, setModel] = useState<SpeechModel | null>(null);
+  const [modelError, setModelError] = useState("");
+  useEffect(() => {
+    fetch("/api/models")
+      .then((r) => r.json())
+      .then((j: { models?: SpeechModel[]; error?: string }) => {
+        const list = j.models ?? [];
+        const id = pickDefaultSpeechModel(list.filter((m) => /^google\/gemini-.*tts/.test(m.id)).map((m) => m.id));
+        const m = list.find((x) => x.id === id) ?? null;
+        if (!m) setModelError(j.error ?? "No Gemini voice model found on OpenRouter right now.");
+        setModel(m);
+      })
+      .catch(() => setModelError("Could not load the voice models."));
+  }, []);
+
+  /* ---------------- story + script (kept in this browser) ---------------- */
+  const [restored] = useState(loadSession);
+  const [story, setStory] = useState(restored?.story ?? "");
+  const [script, setScript] = useState<Script | null>(restored?.script ?? null);
+  const [voices, setVoices] = useState<Record<string, string>>(restored?.voices ?? {});
+  const [presetId, setPresetId] = useState(restored?.presetId ?? STYLE_PRESETS[0].id);
+  const [scriptBusy, setScriptBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId } satisfies Session));
+    } catch {
+      /* storage full or blocked: still works for this visit */
+    }
+  }, [story, script, voices, presetId]);
+
+  const preset = STYLE_PRESETS.find((p) => p.id === presetId) ?? STYLE_PRESETS[0];
+  const chars = useMemo(() => script?.characters ?? [], [script]);
+  const charById = useMemo(() => Object.fromEntries(chars.map((c) => [c.id, c])), [chars]);
+  const color = (id: string) => COLORS[Math.max(0, chars.findIndex((c) => c.id === id)) % COLORS.length];
+  const chunks = useMemo(() => (script ? planChunks(script) : []), [script]);
+
+  const clipKey = useCallback(
+    (c: Chunk) => {
+      const ch = charById[c.speaker];
+      const voice = voices[c.speaker] ?? "";
+      return `${model?.id}|${voice}|${shortHash(ch ? directionFor(ch, preset.instructions) : "")}|${shortHash(c.text)}`;
+    },
+    [charById, voices, model?.id, preset.instructions],
+  );
+
+  /* ---------------- step 1: find characters ---------------- */
+  async function findCharacters() {
+    setError("");
+    if (!apiKey) return setError("Add your OpenRouter key at the top first.");
+    if (!story.trim()) return setError("Paste a story first.");
+    setScriptBusy(true);
+    try {
+      const res = await fetch("/api/script", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-openrouter-key": apiKey },
+        body: JSON.stringify({ text: story }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error ?? `Request failed (HTTP ${res.status}).`);
+      const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers };
+      setScript(s);
+      setVoices(castVoices(s.characters, model?.voices ?? []));
+      setFinal(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not read the story.");
+    } finally {
+      setScriptBusy(false);
+    }
+  }
+
+  async function loadFile(f: File | undefined) {
+    if (!f) return;
+    setStory((await f.text()).slice(0, 40_000));
+    setScript(null);
+  }
+
+  /* ---------------- clips ---------------- */
+  const [clipState, setClipState] = useState<Record<string, ClipState>>({});
+  const [clipErr, setClipErr] = useState<Record<string, string>>({});
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const stopRef = useRef(false);
+
+  // Which chunks are already recorded (saved in this browser).
+  useEffect(() => {
+    let live = true;
+    clipStore()
+      .keys()
+      .then((keys) => {
+        if (!live) return;
+        const have = new Set(keys);
+        setClipState(Object.fromEntries(chunks.map((c) => [clipKey(c), have.has(clipKey(c)) ? "done" : "todo"])));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [chunks, clipKey]);
+
+  async function record(c: Chunk, force = false): Promise<Blob> {
+    const k = clipKey(c);
+    if (!force) {
+      const have = await clipStore().get(k).catch(() => undefined);
+      if (have) return have.blob;
+    }
+    if (!model) throw new Error("No voice model.");
+    setClipState((m) => ({ ...m, [k]: "making" }));
+    try {
+      const ch = charById[c.speaker];
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-openrouter-key": apiKey },
+        body: JSON.stringify({
+          model: model.id,
+          text: c.text,
+          voice: voices[c.speaker],
+          format: "auto",
+          instructions: ch ? directionFor(ch, preset.instructions) : preset.instructions,
+          sampleRate: RATE,
+        }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.error ?? `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      await clipStore()
+        .put(k, { blob, ext: res.headers.get("x-audio-format") === "wav" ? "wav" : "mp3", createdAt: Date.now() })
+        .catch(() => undefined);
+      setClipState((m) => ({ ...m, [k]: "done" }));
+      setClipErr((m) => ({ ...m, [k]: "" }));
+      return blob;
+    } catch (e) {
+      setClipState((m) => ({ ...m, [k]: "error" }));
+      setClipErr((m) => ({ ...m, [k]: e instanceof Error ? e.message : "Failed" }));
+      throw e;
+    }
+  }
+
+  /* ---------------- playback ---------------- */
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef<string | null>(null);
+  const [playing, setPlaying] = useState<string | null>(null);
+  function playSrc(id: string, src: string | Blob) {
+    audioRef.current?.pause();
+    if (playing === id) return setPlaying(null);
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = typeof src === "string" ? null : URL.createObjectURL(src);
+    const a = audioRef.current ?? new Audio();
+    audioRef.current = a;
+    a.src = urlRef.current ?? (src as string);
+    a.onended = () => setPlaying(null);
+    setPlaying(id);
+    a.play().catch(() => setPlaying(null));
+  }
+  async function playChunk(c: Chunk, force = false) {
+    setError("");
+    try {
+      playSrc(clipKey(c) + (force ? "!" : ""), await record(c, force));
+    } catch {
+      /* shown on the line */
+    }
+  }
+
+  /* ---------------- step 3: whole story ---------------- */
+  const [final, setFinal] = useState<{ url: string; seconds: number; partial: boolean } | null>(null);
+  async function makeAudio(limit?: number) {
+    setError("");
+    if (!apiKey) return setError("Add your OpenRouter key at the top first.");
+    const list = limit ? chunks.slice(0, limit) : chunks;
+    stopRef.current = false;
+    setProgress({ done: 0, total: list.length });
+    const blobs: (Blob | null)[] = new Array(list.length).fill(null);
+    let next = 0;
+    let done = 0;
+    const worker = async () => {
+      while (next < list.length && !stopRef.current) {
+        const i = next++;
+        try {
+          blobs[i] = await record(list[i]);
+        } catch {
+          blobs[i] = null;
+        }
+        setProgress({ done: ++done, total: list.length });
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    setProgress(null);
+    if (stopRef.current) return;
+    const failed = blobs.filter((b) => !b).length;
+    if (failed) return setError(`${failed} line(s) failed. Tap ↻ on the red lines, then make the audio again (finished lines are kept).`);
+    try {
+      const ctx = new AudioContext({ sampleRate: RATE });
+      const parts: Float32Array[] = [];
+      for (const [i, b] of blobs.entries()) {
+        const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
+        const mono = new Float32Array(buf.length);
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          const d = buf.getChannelData(ch);
+          for (let s = 0; s < d.length; s++) mono[s] += d[s] / buf.numberOfChannels;
+        }
+        parts.push(mono, new Float32Array(Math.round((list[i].pauseAfterMs / 1000) * RATE)));
+      }
+      await ctx.close();
+      const total = parts.reduce((n, p) => n + p.length, 0);
+      const all = new Float32Array(total);
+      let o = 0;
+      for (const p of parts) {
+        all.set(p, o);
+        o += p.length;
+      }
+      if (final) URL.revokeObjectURL(final.url);
+      const wav = toWav([all], RATE);
+      setFinal({ url: URL.createObjectURL(new Blob([wav as BlobPart], { type: "audio/wav" })), seconds: total / RATE, partial: !!limit && limit < chunks.length });
+    } catch {
+      setError("Could not join the audio in this browser.");
+    }
+  }
+
+  /* ---------------- edits ---------------- */
+  function setSpeaker(c: Chunk, who: string) {
+    if (!script) return;
+    const speakers = { ...script.speakers };
+    for (const id of c.segIds) speakers[id] = who;
+    setScript({ ...script, speakers });
+    setFinal(null);
+  }
+  function setVoice(charId: string, v: string) {
+    setVoices((m) => ({ ...m, [charId]: v }));
+    setFinal(null);
+  }
+  function startOver() {
+    setScript(null);
+    setFinal(null);
+    setStory("");
+  }
+
+  const doneCount = chunks.filter((c) => clipState[clipKey(c)] === "done").length;
+  const firstLine = (id: string) => chunks.find((c) => c.speaker === id);
+
+  return (
+    <div className="mx-auto w-full max-w-2xl px-4 pb-24 pt-5 sm:pt-8">
+      <header className="mb-7">
+        <h1 className="font-display text-[2.6rem] font-extrabold leading-[1.05] tracking-tight sm:text-5xl">গল্প থেকে কণ্ঠ</h1>
+        <p className="mt-2 max-w-md text-[15px] text-muted">Paste a Bangla story. Each character speaks in their own voice, and you get the whole story as one audio file.</p>
+      </header>
+
+      {/* Key */}
+      {!keySaved || editKey ? (
+        <div className="mb-2 rounded-2xl bg-surface-2 p-4">
+          <label className="label">
+            OpenRouter key
+            <Info title="OpenRouter key">
+              The key pays for the voices on your OpenRouter account. It is saved only in this browser (scrambled), and sent only to this
+              app&apos;s server for each request. Use a key with a small credit limit.
+            </Info>
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={typedKey ?? savedKey}
+              onChange={(e) => setTypedKey(e.target.value)}
+              placeholder="sk-or-v1-…"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="OpenRouter key"
+              className="input font-mono"
+            />
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                saveKey(apiKey);
+                bump((n) => n + 1);
+                setEditKey(false);
+              }}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="mb-4 flex items-center gap-2 text-sm text-muted">
+          <span className="text-ok">●</span> Key saved on this device
+          <button type="button" onClick={() => setEditKey(true)} className="ml-1 underline">
+            change
+          </button>
+        </div>
+      )}
+
+      {/* 1. Story */}
+      <section className="mt-8 border-t border-line pt-6">
+        <StepTitle n={1} title="Your story" info="Paste the whole story, or open a .txt file. Dialogue inside “quotes” is given to the character who says it; everything else is read by the narrator." />
+        {script ? (
+          <div className="flex items-center gap-3">
+            <p className="story-text line-clamp-2 flex-1 text-sm text-muted">{story}</p>
+            <button type="button" onClick={startOver} className="btn-secondary">
+              New story
+            </button>
+          </div>
+        ) : (
+          <>
+            <textarea
+              value={story}
+              onChange={(e) => setStory(e.target.value)}
+              placeholder="এখানে গল্পটা পেস্ট করো…"
+              rows={8}
+              className="input story-text min-h-[220px] text-[16px]"
+            />
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <label className="btn-secondary cursor-pointer">
+                Open .txt file
+                <input type="file" accept=".txt,text/plain" className="hidden" onChange={(e) => loadFile(e.target.files?.[0])} />
+              </label>
+              <span className="text-xs text-muted">{[...story].length.toLocaleString()} characters</span>
+              <button type="button" onClick={findCharacters} disabled={scriptBusy || !model} className="btn-primary ml-auto">
+                {scriptBusy ? "Reading the story…" : "Find the characters"}
+              </button>
+            </div>
+          </>
+        )}
+        {modelError && <p className="mt-2 text-sm text-bad">{modelError}</p>}
+      </section>
+
+      {/* 2. Cast + script */}
+      {script && model && (
+        <section className="mt-8 border-t border-line pt-6">
+          <StepTitle n={2} title="Characters and voices" info="Each character got a voice that fits (male/female, age). ▶ plays this character's own first line from your story (made once, then saved). The small ▷ plays the voice's ready-made sample. Change a voice and all of that character's lines change." />
+
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            {STYLE_PRESETS.slice(0, 5).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPresetId(p.id)}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold ${p.id === presetId ? "chip-on" : "chip-off"}`}
+              >
+                {p.emoji} {p.label}
+              </button>
+            ))}
+            <Info title="Story mood">Sets how everyone speaks (tone, pace, feeling). Changing it means lines are recorded again.</Info>
+          </div>
+
+          <ul className="divide-y divide-line border-y border-line">
+            {chars.map((c) => (
+              <CharacterRow
+                key={c.id}
+                c={c}
+                color={color(c.id)}
+                lines={chunks.filter((x) => x.speaker === c.id).length}
+                voice={voices[c.id] ?? ""}
+                voices={model.voices}
+                modelId={model.id}
+                playingOwn={!!firstLine(c.id) && playing === clipKey(firstLine(c.id)!)}
+                makingOwn={!!firstLine(c.id) && clipState[clipKey(firstLine(c.id)!)] === "making"}
+                onVoice={(v) => setVoice(c.id, v)}
+                onPlayOwn={() => {
+                  const f = firstLine(c.id);
+                  if (f) playChunk(f);
+                }}
+                onPlaySample={(v) => {
+                  const u = readySampleUrl(model.id, v);
+                  if (u) playSrc(`sample:${v}`, u);
+                }}
+              />
+            ))}
+          </ul>
+
+          <details className="mt-4">
+            <summary className="cursor-pointer text-sm font-semibold">
+              Read the script ({chunks.length} lines, {doneCount} recorded)
+            </summary>
+            <ol className="mt-3 border-t border-line">
+              {chunks.map((c, i) => {
+                const k = clipKey(c);
+                const st = clipState[k] ?? "todo";
+                return (
+                  <li key={`${i}-${c.segIds[0]}`} className={`grid grid-cols-[5.5rem_1fr] gap-x-3 border-b border-line py-3 ${st === "error" ? "bg-bad/5" : ""}`}>
+                    <div className="pt-1">
+                      <select
+                        value={c.speaker}
+                        onChange={(e) => setSpeaker(c, e.target.value)}
+                        aria-label="Who says this"
+                        className="bangla w-full truncate border-0 bg-transparent p-0 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        style={{ color: color(c.speaker) }}
+                      >
+                        {chars.map((x) => (
+                          <option key={x.id} value={x.id}>
+                            {x.name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="mt-2 flex gap-1">
+                        <button type="button" onClick={() => playChunk(c)} disabled={st === "making"} className="h-8 w-8 rounded-full border border-line text-xs" aria-label="Play this line">
+                          {st === "making" ? "…" : playing === k ? "■" : "▶"}
+                        </button>
+                        <button type="button" onClick={() => playChunk(c, true)} disabled={st === "making"} className="h-8 w-8 rounded-full border border-line text-xs" aria-label="Record this line again">
+                          ↻
+                        </button>
+                      </span>
+                    </div>
+                    <div>
+                      <p className={`story-text text-[16px] ${c.speaker === "narrator" ? "" : "font-medium"}`}>{c.text}</p>
+                      {st === "done" && <span className="text-[11px] text-ok">recorded</span>}
+                      {clipErr[k] && <p className="mt-1 text-xs text-bad">{clipErr[k]}</p>}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </details>
+        </section>
+      )}
+
+      {/* 3. Audio */}
+      {script && model && (
+        <section className="mt-8 border-t border-line pt-6">
+          <StepTitle n={3} title="Make the audio" info="Records every line in its character's voice and joins them with short pauses (longer between paragraphs). Lines already recorded are reused, so a second run only makes what changed. Try the first part to check the voices before making everything." />
+          {progress ? (
+            <div>
+              <div className="mb-2 flex justify-between text-sm">
+                <span>Recording lines…</span>
+                <span className="text-muted">
+                  {progress.done} / {progress.total}
+                </span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-surface-2">
+                <div className="h-full bg-accent transition-all" style={{ width: `${(progress.done / progress.total) * 100}%` }} />
+              </div>
+              <button type="button" onClick={() => (stopRef.current = true)} className="btn-secondary mt-3">
+                Stop
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => makeAudio()} className="btn-primary flex-1">
+                Make the whole story
+              </button>
+              {chunks.length > TEST_CHUNKS && (
+                <button type="button" onClick={() => makeAudio(TEST_CHUNKS)} className="btn-secondary">
+                  Try first part
+                </button>
+              )}
+            </div>
+          )}
+          {final && (
+            <div className="mt-4 rounded-2xl bg-surface-2 p-3">
+              <p className="mb-2 text-sm font-semibold">
+                {final.partial ? "First part" : "Whole story"}, {fmt(final.seconds)}
+              </p>
+              <audio controls src={final.url} className="w-full" />
+              <a href={final.url} download={final.partial ? "golpo-first-part.wav" : "golpo-story.wav"} className="btn-secondary mt-2 w-full">
+                Download (WAV)
+              </a>
+            </div>
+          )}
+        </section>
+      )}
+
+      {error && <p className="mb-4 rounded-xl border border-bad/50 bg-bad/10 p-3 text-sm text-bad">{error}</p>}
+
+      <p className="mt-8 text-center text-xs text-muted">
+        Want to test one line with every setting?{" "}
+        <Link href="/voice/lab" className="underline">
+          Open the one-line lab
+        </Link>
+      </p>
+    </div>
+  );
+}
+
+function fmt(s: number) {
+  const m = Math.floor(s / 60);
+  return `${m}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+}
+
+function StepTitle({ n, title, info }: { n: number; title: string; info: string }) {
+  return (
+    <div className="mb-3 flex items-center gap-2.5">
+      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-sm font-extrabold text-accent-ink">{n}</span>
+      <h2 className="font-display text-lg font-bold">{title}</h2>
+      <Info title={title}>{info}</Info>
+    </div>
+  );
+}
+
+function CharacterRow(props: {
+  c: Character;
+  color: string;
+  lines: number;
+  voice: string;
+  voices: string[];
+  modelId: string;
+  playingOwn: boolean;
+  makingOwn: boolean;
+  onVoice: (v: string) => void;
+  onPlayOwn: () => void;
+  onPlaySample: (v: string) => void;
+}) {
+  const { c, voice, voices, modelId } = props;
+  const groups = groupVoices(modelId, voices);
+  const order = c.gender === "female" ? (["female", "male", "other"] as const) : (["male", "female", "other"] as const);
+  const style = voiceInfo(modelId, voice).style;
+  return (
+    <li className="flex items-center gap-3 p-3">
+      <button
+        type="button"
+        onClick={props.onPlayOwn}
+        disabled={props.makingOwn || props.lines === 0}
+        aria-label={`Play ${c.name}'s first line`}
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg text-accent-ink disabled:opacity-60"
+        style={{ background: props.color }}
+      >
+        {props.makingOwn ? "…" : props.playingOwn ? "■" : "▶"}
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="bangla truncate font-semibold">{c.name}</div>
+        <div className="truncate text-xs text-muted">
+          {c.id === "narrator" ? "Narrator" : `${c.gender === "female" ? "♀" : "♂"} ${c.age}`}, {props.lines} line{props.lines === 1 ? "" : "s"}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <select
+          value={voice}
+          onChange={(e) => props.onVoice(e.target.value)}
+          aria-label={`Voice for ${c.name}`}
+          className="max-w-[9.5rem] rounded-lg border border-line bg-bg px-2 py-1.5 text-sm"
+        >
+          {order
+            .filter((g) => groups[g].length)
+            .map((g) => (
+              <optgroup key={g} label={g === "female" ? "Female" : g === "male" ? "Male" : "Other"}>
+                {groups[g].map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                    {voiceInfo(modelId, v).style ? ` (${voiceInfo(modelId, v).style})` : ""}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+        </select>
+        <button type="button" onClick={() => props.onPlaySample(voice)} aria-label={`Ready-made sample of ${voice}${style ? `, ${style}` : ""}`} className="btn-secondary px-2 py-1.5 text-xs">
+          ▷
+        </button>
+      </div>
+    </li>
+  );
+}

@@ -78,6 +78,10 @@ h3 {
   letter-spacing: -0.01em;
 }
 
+.story-text {
+  font-family: "Noto Serif Bengali", "Hind Siliguri", serif;
+  line-height: 1.95;
+}
 .bangla {
   font-family: "Hind Siliguri", "Noto Sans Bengali", "Nirmala UI", "Vrinda", "Kohinoor Bangla", sans-serif;
 }

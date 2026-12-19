@@ -76,11 +76,11 @@ function req<T>(r: IDBRequest<T>): Promise<T> {
 }
 
 /** IndexedDB store in its own database, so the projects database is never touched. */
-export function indexedDbPreviewStore(factory: IDBFactory): PreviewStore {
+export function indexedDbPreviewStore(factory: IDBFactory, dbName: string = DB): PreviewStore {
   let dbp: Promise<IDBDatabase> | null = null;
   const open = () =>
     (dbp ??= new Promise<IDBDatabase>((res, rej) => {
-      const r = factory.open(DB, 1);
+      const r = factory.open(dbName, 1);
       r.onupgradeneeded = () => {
         if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE);
       };
@@ -143,4 +143,17 @@ export function readySampleUrl(modelId: string, voice: string): string | null {
   const fam = familyOf(modelId);
   const v = voice.toLowerCase();
   return fam && READY_SAMPLES[fam].includes(v) ? `/voice-samples/${fam}/${v}.mp3` : null;
+}
+
+let clips: PreviewStore | null = null;
+
+/** Recorded story lines (Golpo Voice), kept so unchanged lines are never paid for twice. */
+export function clipStore(): PreviewStore {
+  if (clips) return clips;
+  try {
+    clips = typeof indexedDB !== "undefined" ? indexedDbPreviewStore(indexedDB, "golpo-story-clips") : memoryPreviewStore();
+  } catch {
+    clips = memoryPreviewStore();
+  }
+  return clips;
 }
