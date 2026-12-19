@@ -29,23 +29,9 @@ export default function StoryDesk({ story, update, parts, minutes, setMinutes, i
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(pos,pos); });
   }
   return <>
-    <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-sm">
-      <button className="btn-secondary" disabled={busy} onClick={() => insert("“”")}>“ Dialogue ”</button>
-      <Info title="Dialogue">Select a reply to wrap it in quotes, or insert empty quotes and type inside.</Info>
-      <button className="btn-secondary" disabled={busy} onClick={() => insert("\n\n---\n\n")}>Break here</button>
-      <Info title="Break here">Starts a new episode at the cursor. Remove the --- line to join it again.</Info>
-      <span className="ml-auto">
-        <select className="rounded border border-line bg-surface p-2" disabled={busy} aria-label="Episode length"
-          value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
-          <option value={0}>Manual cuts</option>
-          {[3,5,6,8,10].map(n => <option key={n} value={n}>~{n} min each</option>)}
-        </select>
-        <Info title="Episode length">Suggest cuts between lines at {WPM} words per minute. Manual breaks always apply. No text is rewritten.</Info>
-      </span>
-    </div>
     <textarea ref={editor} value={story} readOnly={busy} onChange={e => update(e.target.value)}
       placeholder="এখানে গল্প লেখো বা পেস্ট করো…" rows={9} aria-label="Story" lang="bn"
-      className="story-text block min-h-[240px] w-full resize-y bg-transparent p-4 text-[17px] outline-none placeholder:text-muted/70"/>
+      className="story-text block h-[clamp(106px,calc(100svh-475px),280px)] w-full resize-y bg-transparent p-4 text-[17px] outline-none focus-visible:outline-none placeholder:text-muted"/>
     {episode && <div className="border-t border-line px-3 py-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         {multi && <span>
@@ -63,5 +49,22 @@ export default function StoryDesk({ story, update, parts, minutes, setMinutes, i
       </details>}
       {(error || warning) && <p role="alert" className="mt-2 text-bad">{error || warning}</p>}
     </div>}
+    <details className="border-t border-line text-sm">
+      <summary className="cursor-pointer px-4 py-3 text-muted">Dialogue &amp; episode tools{minutes ? ` · ~${minutes} min` : ""}</summary>
+    <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+      <button className="btn-secondary" disabled={busy} onClick={() => insert("“”")}>“ Dialogue ”</button>
+      <Info title="Dialogue">Select a reply to wrap it in quotes, or insert empty quotes and type inside.</Info>
+      <button className="btn-secondary" disabled={busy} onClick={() => insert("\n\n---\n\n")}>Break here</button>
+      <Info title="Break here">Starts a new episode at the cursor. Remove the --- line to join it again.</Info>
+      <span className="ml-auto">
+        <select className="rounded border border-line bg-surface p-2" disabled={busy} aria-label="Episode length"
+          value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+          <option value={0}>Manual cuts</option>
+          {[3,5,6,8,10].map(n => <option key={n} value={n}>~{n} min each</option>)}
+        </select>
+        <Info title="Episode length">Suggest cuts between lines at {WPM} words per minute. Manual breaks always apply. No text is rewritten.</Info>
+      </span>
+    </div>
+    </details>
   </>;
 }

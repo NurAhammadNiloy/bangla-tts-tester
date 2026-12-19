@@ -5,6 +5,7 @@ import Link from "next/link";
 import StoryDesk from "./StoryDesk";
 import { episodes, inspectEpisode } from "@/lib/storyDesk";
 import { clipGap } from "@/lib/audio/clipGap";
+import { validateApiKey } from "@/lib/validation";
 import Info from "@/components/Info";
 import { toWav } from "@/lib/audio/mix/wav";
 import type { SpeechModel } from "@/lib/openrouter/types";
@@ -51,12 +52,25 @@ export default function StoryVoice() {
 
 function StoryVoiceApp() {
   /* ---------------- key ---------------- */
-  const savedKey = useSyncExternalStore(noSubscribe, getKey, () => "");
-  const [typedKey, setTypedKey] = useState<string | null>(null);
-  const [, bump] = useState(0);
-  const apiKey = (typedKey ?? savedKey).trim();
-  const keySaved = apiKey !== "" && savedKey === apiKey;
-  const [editKey, setEditKey] = useState(false);
+
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [keyInput, setKeyInput] = useState("");
+  const [keyError, setKeyError] = useState("");
+  const [continueAfterKey, setContinueAfterKey] = useState(false);
+  const [apiKey, setApiKey] = useState(getKey);
+  const [generate, setGenerate] = useState(false);
+  function openSettings(resume = false) {
+    setContinueAfterKey(resume);
+    setKeyInput(apiKey);
+    setKeyError("");
+    dialog.current?.showModal();
+  }
+  function changeStep(next: boolean) {
+    setGenerate(next);
+    audioRef.current?.pause();
+    setPlaying(null);
+    window.scrollTo(0,0);
+  }
 
   /* ---------------- models ---------------- */
   const [model, setModel] = useState<SpeechModel | null>(null);
@@ -120,9 +134,9 @@ function StoryVoiceApp() {
   );
 
   /* ---------------- step 1: find characters ---------------- */
-  async function findCharacters() {
+  async function findCharacters(key: string) {
     setError("");
-    if (!apiKey) return setError("Add your OpenRouter key at the top first.");
+    if (!key) return openSettings(true);
     if (!episode) return setError("Paste a story first.");
     const check = inspectEpisode(episode);
     if (check.error) return setError(check.error);
@@ -131,7 +145,7 @@ function StoryVoiceApp() {
     try {
       const res = await fetch("/api/script", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-openrouter-key": apiKey },
+        headers: { "Content-Type": "application/json", "x-openrouter-key": key },
         body: JSON.stringify({ text: episode }),
       });
       const j = await res.json().catch(() => ({}));
@@ -140,6 +154,7 @@ function StoryVoiceApp() {
       setNotes({});
       setPilot(6);
       setPauses({});
+      changeStep(false);
       setScript(s);
       setVoices(castVoices(s.characters, model?.voices ?? []));
       setFinal(null);
@@ -237,6 +252,7 @@ function StoryVoiceApp() {
     a.play().catch(() => setPlaying(null));
   }
   async function playChunk(c: Chunk, force = false) {
+    if (!apiKey) return openSettings();
     setError("");
     try {
       if (force) setFinal(null);
@@ -251,7 +267,7 @@ function StoryVoiceApp() {
   useEffect(() => () => { if (final) URL.revokeObjectURL(final.url); }, [final]);
   async function makeAudio(limit?: number) {
     setError("");
-    if (!apiKey) return setError("Add your OpenRouter key at the top first.");
+    if (!apiKey) return openSettings();
     const list = limit ? chunks.slice(0, limit) : chunks;
     stopRef.current = false;
     setProgress({ done: 0, total: list.length });
@@ -325,6 +341,7 @@ function StoryVoiceApp() {
     setFinal(null);
   }
   function editDraft() {
+    changeStep(false);
     setScript(null);
     setFinal(null);
     setError("");
@@ -342,61 +359,62 @@ function StoryVoiceApp() {
   const firstLine = (id: string) => chunks.find((c) => c.speaker === id);
   const title = episode.trim().split(/\n/)[0]?.slice(0, 60) ?? "";
 
-  const keyPanel =
-    !keySaved || editKey ? (
-      <div className="mb-6 rounded-xl border border-line bg-surface p-4">
-        <label className="label">
-          Your OpenRouter key
-          <Info title="OpenRouter key">
-            The key pays for the voices on your OpenRouter account. It is saved only in this browser (scrambled), and sent only to this
-            app&apos;s server for each request. Use a key with a small credit limit.
-          </Info>
-        </label>
-        <div className="flex gap-2">
-          <input
-            type="password"
-            value={typedKey ?? savedKey}
-            onChange={(e) => setTypedKey(e.target.value)}
-            placeholder="sk-or-v1-…"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="OpenRouter key"
-            className="input font-mono"
-          />
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => {
-              saveKey(apiKey);
-              bump((n) => n + 1);
-              setEditKey(false);
-            }}
-          >
-            Save
-          </button>
+  const step = !script || !model ? 1 : generate ? 3 : 2;
+  const header = <>
+    <div className="mb-5 flex items-center justify-between gap-2">
+      <ol aria-label="Progress" className="flex items-center gap-2 text-sm">
+        {["Story","Voices","Audio"].map((name,i) => (
+          <li key={name} aria-current={step === i+1 ? "step" : undefined}
+            className={step === i+1 ? "font-semibold" : "text-muted"}>
+            {i > 0 && <span aria-hidden className="mr-2 text-muted">/</span>}{name}
+          </li>
+        ))}
+      </ol>
+      <button disabled={scriptBusy || !!progress} onClick={() => openSettings()} className="flex min-h-10 items-center gap-1.5 text-sm text-muted">
+        <svg aria-hidden width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M2 6h3m5 0h8M2 14h8m5 0h3"/><circle cx="7.5" cy="6" r="2.5"/><circle cx="12.5" cy="14" r="2.5"/>
+        </svg>Settings
+      </button>
+    </div>
+    <dialog ref={dialog} aria-labelledby="settings-heading" className="m-auto w-[min(92vw,26rem)] rounded-2xl border border-line bg-surface p-5 text-ink shadow-xl backdrop:bg-black/60">
+      <form onSubmit={e => {
+        e.preventDefault();
+        const check = validateApiKey(keyInput);
+        if (!check.ok) return setKeyError(check.error);
+        if (!saveKey(check.value)) return setKeyError("This browser could not save the key. Check storage permissions.");
+        setApiKey(check.value);
+        dialog.current?.close();
+        if (continueAfterKey) void findCharacters(check.value);
+      }}>
+        <h2 id="settings-heading" className="text-xl font-semibold">{continueAfterKey ? "Connect OpenRouter" : "Settings"}</h2>
+        <p className="my-3 text-sm text-muted">Character detection and audio use your OpenRouter credits. Your key is saved in this browser for this site and sent to our server with each request.</p>
+        <label className="label" htmlFor="voice-key">OpenRouter key</label>
+        <input id="voice-key" type="password" autoComplete="off" className="input" placeholder="sk-or-v1-…" value={keyInput} onChange={e => setKeyInput(e.target.value)}/>
+        {keyError && <p role="alert" className="mt-2 text-sm text-bad">{keyError}</p>}
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={() => dialog.current?.close()}>Cancel</button>
+          <button className="btn-primary">{continueAfterKey ? "Save & continue" : "Save"}</button>
         </div>
-      </div>
-    ) : null;
+      </form>
+    </dialog>
+  </>;
 
-  /* ---------- empty state: just the page to paste a story ---------- */
   if (!script || !model) {
     return (
-      <div className="mx-auto w-full max-w-2xl px-4 pb-16 pt-8 sm:pt-14">
-        {keyPanel}
-        <h1 className="story-text text-[2.4rem] font-medium leading-[1.15] sm:text-5xl">গল্প থেকে কণ্ঠ</h1>
-        <p className="mt-2 max-w-md text-[15px] text-muted">
-          Write or paste a story. Check the episode before you choose voices.
-        </p>
-        <div className="mt-7 rounded-xl border border-line bg-surface focus-within:border-ink">
-          <StoryDesk story={story} update={setStory} parts={parts} index={index} minutes={minutes}
-            setMinutes={n => { setMinutes(n); select(0); }} select={select} busy={scriptBusy} />
-          <div className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-2 px-3 py-2.5">
-            <label className="btn-secondary cursor-pointer">
-              Open .txt
-              <input type="file" disabled={scriptBusy} accept=".txt,text/plain" className="hidden" onChange={(e) => { void loadFile(e.target.files?.[0]); e.target.value = ""; }} />
+      <div className="mx-auto w-full max-w-2xl px-4 pb-12 pt-3 sm:pt-6">
+        {header}
+        <h1 lang="bn" className="story-text text-[1.85rem] font-medium !leading-snug sm:text-4xl">তোমার গল্প</h1>
+        <p className="mb-4 mt-1 text-[15px] text-muted">লিখো, পেস্ট করো বা ফাইল থেকে গল্প নাও।</p>
+        <div className="rounded-2xl border border-line bg-surface shadow-sm">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-1 text-sm font-medium">
+            <label className="flex min-h-10 cursor-pointer items-center gap-2 focus-within:underline">
+              <svg aria-hidden width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M10 13V2M5 7l5-5 5 5M3 12v5h14v-5"/>
+              </svg>Open .txt
+              <input type="file" disabled={scriptBusy} accept=".txt,text/plain" className="sr-only" onChange={e => { void loadFile(e.target.files?.[0]); e.target.value = ""; }} />
             </label>
             {story && <span>
-              <button className="btn-secondary" onClick={() => {
+              <button className="min-h-10 text-muted" onClick={() => {
                 const link = document.createElement("a");
                 link.href = URL.createObjectURL(new Blob([story], { type: "text/plain;charset=utf-8" }));
                 link.download = "golpo-draft.txt";
@@ -405,39 +423,29 @@ function StoryVoiceApp() {
               }}>Save .txt</button>
               <Info title="Save draft">Download the full story including manual episode breaks. No keys or audio.</Info>
             </span>}
-            <button type="button" onClick={findCharacters} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error} className="btn-primary ml-auto">
-              {scriptBusy ? "Reading the story…" : parts.length > 1 ? `Cast episode ${index+1}` : "Find the characters"}
-            </button>
           </div>
+          <StoryDesk story={story} update={setStory} parts={parts} index={index} minutes={minutes}
+            setMinutes={n => { setMinutes(n); select(0); }} select={select} busy={scriptBusy} />
         </div>
-        {story && <p className={unsaved ? "mt-2 text-sm text-bad" : "mt-2 text-xs text-muted"}>{unsaved ? "Browser storage unavailable. Download your draft." : "Draft saved in this browser."}</p>}
-        {(error || modelError) && <p className="mt-3 text-sm text-bad">{error || modelError}</p>}
-        <p className="mt-10 text-xs text-muted">
-          Dialogue inside “quotes” goes to the character who says it; everything else is read by the narrator.{" "}
-          <Link href="/voice/lab" className="underline">
-            Test a single line
-          </Link>
-        </p>
+        <button type="button" onClick={() => findCharacters(apiKey)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
+          className="btn-primary mt-4 min-h-12 w-full text-base">
+          {scriptBusy ? "Finding characters…" : parts.length > 1 ? `Continue with episode ${index+1} →` : "Continue →"}
+        </button>
+        {(error || modelError) && <p role="alert" className="mt-3 text-sm text-bad">{error || modelError}</p>}
+        {story && <p className={unsaved ? "mt-2 text-sm text-bad" : "mt-2 text-center text-xs text-muted"}>
+          {unsaved ? "Browser storage unavailable. Download your draft." : "Draft saved here · Continue to find speakers with OpenRouter."}</p>}
+        <p className="mt-5 text-center text-sm text-muted">সংলাপ “এভাবে” লিখলে আলাদা কণ্ঠ দেওয়া যাবে।</p>
       </div>
     );
   }
 
-  /* ---------- workspace: cast, script, player bar ---------- */
   return (
-    <div className="mx-auto w-full max-w-2xl px-4 pb-48 pt-5">
-      {keyPanel}
-      <div className="mb-5 flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-muted">Story</p>
-          <h1 className="story-text truncate text-xl font-medium">{title}</h1>
-        </div>
-        <span><button disabled={!!progress} className="btn-secondary" onClick={editDraft}>Edit</button>
-          <Info title="Edit">Return to the full draft to change text or choose another episode. You will need to cast again. Cached clips stay on this device.</Info></span>
-        <button type="button" disabled={!!progress} onClick={startOver} className="btn-secondary">
-          New story
-        </button>
-      </div>
-
+    <div className="mx-auto w-full max-w-2xl px-4 pb-36 pt-3 sm:pt-6">
+      {header}
+      <h1 lang="bn" className="story-text text-[1.85rem] font-medium !leading-snug">{generate ? "অডিও তৈরি করো" : "কণ্ঠ বেছে নাও"}</h1>
+      <p className="mt-1 truncate text-sm text-muted">{title}</p>
+      {!generate ? <>
+      <p className="mb-5 mt-3 text-[15px]">নাম দেখে কণ্ঠ বদলাও। সব ঠিক থাকলে পরের ধাপে যাও।</p>
       <div className="mb-2 flex items-center gap-2">
         <h2 className="text-sm font-semibold">Cast</h2>
         <Info title="Cast">
@@ -457,7 +465,7 @@ function StoryVoiceApp() {
           <Info title="Mood">Sets how everyone speaks (tone, pace, feeling). Changing it means lines are recorded again.</Info>
         </label>
       </div>
-      <div className="-mx-4 mb-8 flex snap-x gap-3 overflow-x-auto px-4 pb-2">
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
         {chars.map((c) => (
           <CastCard
             key={c.id}
@@ -482,7 +490,9 @@ function StoryVoiceApp() {
         ))}
       </div>
 
-      <div className="mb-1 flex items-baseline gap-2">
+      <details>
+      <summary className="cursor-pointer border-y border-line py-3 text-sm font-medium">Advanced · Speakers, delivery &amp; pauses</summary>
+      <div className="my-3 flex items-baseline gap-2">
         <h2 className="text-sm font-semibold">Script</h2>
         <span className="text-xs tabular-nums text-muted">
           {doneCount} of {chunks.length} lines recorded
@@ -539,7 +549,7 @@ function StoryVoiceApp() {
                   <Info title="Pause">Target gap after this line in the joined audio. Cached recordings can be reused.</Info>
                 </div>}
                 <span><button className="py-2 text-xs underline" disabled={!!progress}
-                  aria-pressed={i+1 === pilotCount} onClick={() => setPilot(i+1)}>
+                  aria-pressed={i+1 === pilotCount} onClick={() => { setPilot(i+1); setFinal(null); }}>
                   {i+1 === pilotCount ? "Pilot ends here" : "End pilot here"}
                 </button><Info title="Pilot">Test from the start through this line. Changing the end reuses matching clips.</Info></span>
                 </div>
@@ -550,17 +560,48 @@ function StoryVoiceApp() {
           );
         })}
       </ol>
+      </details>
+      <div className="mt-6 flex items-center justify-between text-sm text-muted">
+        <Link href="/voice/lab" className="underline">Voice Lab</Link>
+        <button onClick={startOver} className="min-h-11 underline">New story</button>
+      </div>
+      <div className="fixed inset-x-0 bottom-0 z-10 border-t border-line bg-bg pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto flex max-w-2xl gap-3 px-4 py-3">
+          <button className="btn-secondary" onClick={() => {
+            if (window.confirm("Return to the draft? You’ll need to cast again and re-enter line settings. Cached audio stays here.")) editDraft();
+          }}>Edit story</button>
+          <button className="btn-primary min-h-12 flex-1" onClick={() => changeStep(true)}>Continue →</button>
+        </div>
+      </div>
+      </> : <>
+      <button className="my-3 min-h-10 text-sm underline" disabled={!!progress} onClick={() => changeStep(false)}>← Back to voices</button>
+      <div className="rounded-2xl border border-line bg-surface p-4">
+        <h2 className="text-lg font-semibold">Pilot test</h2>
+        <p className="my-2 text-sm text-muted">{chunks.length === 1 ? "একটি লাইন আছে। নিচের বোতামে চাপ দিয়ে শুনে দেখো।" : "আগে অল্প কিছু লাইন শুনে দেখো। কোথায় থামবে তা বেছে নাও।"}</p>
+        <label className="label" htmlFor="pilot-end">Last line to include</label>
+        <select id="pilot-end" disabled={!!progress} className="input min-w-0 truncate" value={pilotCount}
+          onChange={e => {setPilot(Number(e.target.value)); setFinal(null);}}>
+          {chunks.map((c,i) => <option key={i} value={i+1}>{i+1}. {c.text.slice(0,70)}</option>)}
+        </select>
+        <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} lines · {chunks.slice(0,pilotCount).filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
+        <button className="btn-primary min-h-12 w-full" disabled={!!progress || !pilotCount} onClick={() => makeAudio(pilotCount)}>
+          {pilotCount === chunks.length ? "Generate all lines" : "Generate pilot"}
+        </button>
+      </div>
       {error && <p className="mt-4 text-sm text-bad">{error}</p>}
 
       {/* Player bar */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)]">
+      <div className="mt-4">
         <div className="mx-auto max-w-2xl px-4 py-3">
           {final && !progress && (
-            <div className="mb-2.5 flex items-center gap-2">
+            <div className="mb-3">
+              <p role="status" className="mb-2 text-sm font-semibold">{final.partial ? "Pilot" : "Full audio"} · {fmt(final.seconds)}</p>
+              <div className="flex items-center gap-2">
               <audio controls src={final.url} className="h-10 min-w-0 flex-1" />
               <a href={final.url} download={final.partial ? "golpo-first-part.wav" : "golpo-story.wav"} className="btn-secondary">
                 Download
               </a>
+              </div>
             </div>
           )}
           {progress ? (
@@ -581,25 +622,19 @@ function StoryVoiceApp() {
                 Stop
               </button>
             </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              {pilotCount < chunks.length && (
-                <button type="button" onClick={() => makeAudio(pilotCount)} className="btn-secondary">
-                  Pilot · {pilotCount} lines
-                </button>
-              )}
-              <button type="button" onClick={() => makeAudio()} className="btn-primary flex-1">
-                <span className="h-2 w-2 rounded-full bg-rec" aria-hidden />
-                {final && !final.partial ? `Make again (${fmt(final.seconds)})` : parts.length > 1 ? `Make episode ${index+1}` : "Make the whole story"}
+          ) : pilotCount < chunks.length && (
+            <div className="mt-3 border-t border-line pt-5">
+              <h2 className="text-lg font-semibold">Full audio</h2>
+              <p className="my-2 text-sm text-muted">সব ঠিক থাকলে পুরোটা তৈরি করো। আগের রেকর্ডিং আবার ব্যবহার হবে।</p>
+              <button onClick={() => makeAudio()} className="btn-secondary min-h-12 w-full">
+                {parts.length > 1 ? `Generate episode ${index+1}` : `Generate all ${chunks.length} lines`}
               </button>
-              <Info title="Make the audio">
-                Records every line in its character&apos;s voice and joins them with short pauses (longer between paragraphs). Lines already
-                recorded are reused, so a second run only makes what changed. Choose End pilot here on a line to try just the beginning.
-              </Info>
             </div>
           )}
         </div>
       </div>
+      </>}
+
     </div>
   );
 }
@@ -626,7 +661,7 @@ function CastCard(props: {
   const groups = groupVoices(modelId, voices);
   const order = c.gender === "female" ? (["female", "male", "other"] as const) : (["male", "female", "other"] as const);
   return (
-    <div className="flex w-[9.5rem] shrink-0 snap-start flex-col rounded-xl border border-line bg-surface p-3">
+    <div className="flex min-w-0 flex-col rounded-xl border border-line bg-surface p-3">
       <button
         type="button"
         onClick={props.onPlayOwn}
