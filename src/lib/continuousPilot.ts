@@ -18,7 +18,7 @@ Begin naturally without restarting the narrator's performance or introducing a n
 Avoid sudden changes in vocal depth, brightness, breathiness and speaking register.`;
 
 export type Take = Chunk & { direction?: string; voice?: string };
-type Settings = { notes: Record<number,string>; pauses: Record<number,number>; available: string[] };
+type Settings = { expressive?: boolean; notes: Record<number,string>; pauses: Record<number,number>; available: string[] };
 
 // Locate the post, its introduction to the joke, the friend's comment and
 // the reply by their text, independent of how the helper assigned quotes.
@@ -57,7 +57,7 @@ export function continuousPilot(script: Script, selected: Chunk[], settings: Set
           speaker === "narrator" && settings.pauses[prevId] === undefined &&
           (featured || (settings.notes[prev.segIds[0]]?.trim() ?? "") === note) &&
           [...prev.text].length + [...text].length + 1 <= 600) {
-        prev.text += " " + text;
+        prev.text += (featured && (settings.expressive && part === "reply" || prev.segIds.some(k => settings.notes[k]?.trim()) || note) ? "\n" : " ") + text;
         prev.segIds.push(id);
         continue;
       }
@@ -82,6 +82,27 @@ Maintain one continuous vocal identity throughout. No theatrical crying or exagg
       }
       takes.push(take);
     }
+  }
+
+  // Direct the actual selected lines only, even after a manual pause splits the scene.
+  for (const take of takes) {
+    if (!opening || take.segIds[0] > opening.end || take.speaker !== "narrator" || role(take.segIds[0]) === "friend") continue;
+    const scene = settings.expressive && role(take.segIds[0]) === "reply";
+    const cues = take.segIds.map((id, i) => {
+      let cue = settings.notes[id]?.trim();
+      if (!cue && scene) {
+        if (id === opening.end) cue = "He understood. Say the whole sentence in one breath, letting the last word fall.";
+        else if (s[id].text === opening.reply) cue = "Speak directly to your best friend. Let the voice catch slightly on আম্মাকে, then release the last word gently. Stay audible.";
+        else if (id === opening.friend + 1) cue = "His joke genuinely got you. Let us hear the smile, stretch the memory of laughing for the first time in months.";
+        else cue = "The smile fades as you remember why you wrote the post. Slow down just a little.";
+      }
+      return cue ? `Line ${i+1}: ${cue}` : "";
+    }).filter(Boolean);
+    if (!cues.length) continue;
+    const base = scene
+      ? "You are Rafi, 32, from Mohammadpur, Dhaka. Tell one close friend a memory in everyday Bangladeshi Bengali. Your mother died eleven months ago. Your friend joked without knowing why you needed the video. Keep the same natural speaking voice throughout. Let the change in feeling be audible. No sobbing or added sounds. Read only the supplied words, in order."
+      : take.direction ?? DHAKA.instructions;
+    take.direction = pilotDirection(narrator, base, cues.join("\n"));
   }
 
   takes.forEach((take,i) => {

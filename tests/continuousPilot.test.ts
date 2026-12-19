@@ -37,3 +37,21 @@ it("counts Unicode code points and keeps selected boundaries", () => {
   expect([...takes[0].text]).toHaveLength(600);
   expect(continuousPilot(s,planChunks(s).slice(0,1),config)[0].segIds).toEqual([0]);
 });
+
+it("changes only Rafi's reply, keeping the other voice requests reusable", () => {
+  const chunks = planChunks(opening);
+  const old = continuousPilot(opening,chunks,config);
+  const next = continuousPilot(opening,chunks,{...config,expressive:true});
+  expect(next.filter((_,i)=>i!==3)).toEqual(old.filter((_,i)=>i!==3));
+  expect(next[3].text.split("\n")).toEqual(opening.segments.slice(4,8).map(s=>s.text));
+  expect(next[3].direction).toContain("Line 3: Speak directly");
+  expect(next[3].voice).toBe("Charon");
+});
+it("respects manual notes and avoids referring to absent lines in a split reply", () => {
+  const takes = continuousPilot(opening,planChunks(opening),{...config,expressive:true,notes:{6:"Steady and clear"},pauses:{5:800}});
+  expect(takes[3].pauseAfterMs).toBe(800);
+  expect(takes[3].direction).not.toContain("Speak directly");
+  expect(takes[4].direction).toContain("Line 1: Steady and clear");
+  expect(takes[4].direction).not.toContain("Speak directly");
+  expect(takes[4].direction).toContain("Line 2: He understood");
+});

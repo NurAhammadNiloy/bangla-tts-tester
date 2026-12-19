@@ -121,14 +121,16 @@ function StoryVoiceApp() {
   const color = (id: string) => COLORS[Math.max(0, chars.findIndex((c) => c.id === id)) % COLORS.length];
   const chunks = useMemo(() => (script ? planChunks(script) : []), [script]);
 
+  const [expressive, setExpressive] = useState(false);
   const [v3, setV3] = useState(false);
   const [sources, setSources] = useState<Record<number,string>>({});
   const opening = useMemo(() => script && postOpening(script), [script]);
   const pilotCount = Math.min(chunks.length, pilot);
   const takes = useMemo(() => {
     const selected = chunks.slice(0,pilotCount);
-    return v3 && script ? continuousPilot(script, selected, { notes, pauses, available: model?.voices ?? [] }) : selected;
-  }, [chunks, pilotCount, v3, script, notes, pauses, model]);
+    return v3 && script ? continuousPilot(script, selected, { expressive, notes, pauses, available: model?.voices ?? [] }) : selected;
+  }, [chunks, pilotCount, v3, script, notes, pauses, model, expressive]);
+  const replyTakes = opening && v3 ? takes.filter(t => t.segIds[0] > opening.friend && t.segIds[0] <= opening.end) : [];
   const voiceFor = useCallback((c: Take) => c.voice ?? voices[c.speaker] ?? "", [voices]);
   const instructionsFor = useCallback((c: Take) =>
     c.direction ?? pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]]),
@@ -161,6 +163,7 @@ function StoryVoiceApp() {
       if (!res.ok) throw new Error(j.error ?? `Request failed (HTTP ${res.status}).`);
       const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers };
       setV3(false);
+      setExpressive(false);
       setNotes({});
       setPilot(6);
       setPauses({});
@@ -274,12 +277,13 @@ function StoryVoiceApp() {
   }
 
   /* ---------------- step 3: whole story ---------------- */
-  const [final, setFinal] = useState<Comparison & { partial: boolean; continuous: boolean } | null>(null);
+  const [final, setFinal] = useState<Comparison & { replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
   useComparison(final);
-  async function makeAudio(limit?: number) {
+  async function makeAudio(limit?: number, replyOnly = false) {
     setError("");
     if (!apiKey) return openSettings();
-    const list = limit ? takes : chunks;
+    const list = replyOnly ? replyTakes : limit ? takes : chunks;
+    if (!list.length) return;
     if (limit && v3 && list.some(c => [...c.text].length > 600)) return setError("Split lines longer than 600 characters before the V3 test.");
     setSources({});
     stopRef.current = false;
@@ -291,7 +295,7 @@ function StoryVoiceApp() {
       while (next < list.length && !stopRef.current) {
         const i = next++;
         try {
-          blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [i]: source})));
+          blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [replyOnly ? takes.indexOf(list[i]) : i]: source})));
         } catch {
           blobs[i] = null;
         }
@@ -326,7 +330,7 @@ function StoryVoiceApp() {
         parts.push(mono.subarray(start));
       }
       await ctx.close();
-      setFinal({ ...finishAudio(parts, RATE), continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
+      setFinal({ ...finishAudio(parts, RATE), replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
@@ -608,6 +612,19 @@ function StoryVoiceApp() {
           {chunks.map((c,i) => <option key={i} value={i+1}>{i+1}. {c.text.slice(0,70)}</option>)}
         </select>
         <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} lines · {takes.length} clips · {takes.filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
+        {replyTakes.length > 0 && <div className="my-4 border-y border-line py-3">
+          <label className="flex min-h-11 items-center gap-2 font-semibold">
+            <input type="checkbox" className="size-5 accent-ink" checked={expressive} disabled={!!progress}
+              onChange={e => { setExpressive(e.target.checked); setFinal(null); setSources({}); }} />
+            Rafi · Expressive reply
+          </label>
+          <p className="mb-3 text-sm text-muted">হাসির রেশ মিলিয়ে গেলে রাফি বন্ধুকে বলবে কেন সে আম্মার ভিডিও খুঁজছে। নিজের delivery note দিলে সেটাই আগে মানবে।</p>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn-secondary min-h-11 flex-1" disabled={!!progress}
+              onClick={() => makeAudio(pilotCount,true)}>Test reply only · {replyTakes.filter(t => clipState[clipKey(t)] !== "done").length} to record</button>
+            <Info title="Test reply">Records only the selected lines after Sajib’s joke through the deleted comment. New clips use credits. The pilot reuses saved clips.</Info>
+          </div>
+        </div>}
         {v3 && <details className="mb-4 text-sm">
           <summary className="cursor-pointer">Request details</summary>
           {takes.map((take,i) => <details className="mt-2 border-t border-line pt-2" key={i}>
@@ -627,8 +644,8 @@ function StoryVoiceApp() {
         <div className="mx-auto max-w-2xl px-4 py-3">
           {final && !progress && (
             <div className="mb-3">
-              <p role="status" className="mb-2 text-sm font-semibold">{final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
-              <VoiceFinish key={final.original.url} pair={final} name={final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
+              <p role="status" className="mb-2 text-sm font-semibold">{final.replyOnly ? "Rafi’s reply" : final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
+              <VoiceFinish key={final.original.url} pair={final} name={final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
             </div>
           )}
           {progress ? (
