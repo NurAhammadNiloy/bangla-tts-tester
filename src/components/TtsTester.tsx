@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Info from "@/components/Info";
+import VoicePreviews from "@/components/VoicePreviews";
 import { bengaliRatio, codePointLength, DEFAULT_BENGALI_TEXT, SAMPLE_STORY } from "@/lib/bengali";
 import type { GenerationStats, RequestedFormat, SpeechModel } from "@/lib/openrouter/types";
 import { MAX_INPUT_CHARS } from "@/lib/validation";
@@ -501,6 +502,19 @@ export default function TtsTester() {
               </div>
             )}
           </div>
+        )}
+
+        {model && model.voices.length > 0 && (
+          <VoicePreviews
+            apiKey={apiKey}
+            modelId={model.id}
+            voices={model.voices}
+            instructions={supportsInstructions ? instructions : undefined}
+            sampleRate={sampleRate}
+            elevenLabsLanguageCode={isEleven && forceBn ? "bn" : undefined}
+            currentVoice={voice}
+            onUse={setVoiceChoice}
+          />
         )}
 
         <button
