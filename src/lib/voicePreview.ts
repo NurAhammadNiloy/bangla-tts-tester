@@ -1,3 +1,5 @@
+import readyList from "./voiceSamples.json";
+
 /**
  * Voice previews for the Voice Lab: one short Bangla sample per voice,
  * made once (one paid voice request) and then kept in this browser so
@@ -127,12 +129,9 @@ export function setPreviewStore(s: PreviewStore | null): void {
  * /voice-samples/<family>/<voice>.mp3, each reading PREVIEW_TEXT in a neutral
  * storytelling mood. Gemini TTS models share the same prebuilt voices, so one
  * set serves every Gemini model. Free for everyone, no key needed.
- * Add a voice here only after its file is in public/voice-samples/.
+ * The list lives in voiceSamples.json, written by scripts/make-voice-samples.ts.
  */
-export const READY_SAMPLES: Record<"gemini" | "elevenlabs", readonly string[]> = {
-  gemini: [],
-  elevenlabs: [],
-};
+export const READY_SAMPLES: Record<"gemini" | "elevenlabs", readonly string[]> = readyList;
 
 function familyOf(modelId: string): "gemini" | "elevenlabs" | null {
   if (/^google\/gemini-.*tts/.test(modelId)) return "gemini";
