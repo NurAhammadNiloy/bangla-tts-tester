@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import Pronunciation from "./Pronunciation";
+import { makeReader, shortDirection, type Reading } from "@/lib/spoken";
 import StoryDesk from "./StoryDesk";
 import { episodes, inspectEpisode } from "@/lib/storyDesk";
 import { clipGap } from "@/lib/audio/clipGap";
@@ -36,6 +38,8 @@ interface Session {
   notes?: Record<number, string>;
   pilot?: number;
   directed?: boolean;
+  concise?: boolean;
+  rules?: Reading[];
   overrides?: Score;
   pauses?: Record<number, number>;
 }
@@ -99,6 +103,9 @@ function StoryVoiceApp() {
   const [minutes, setMinutes] = useState(restored?.minutes ?? 0);
   const [selected, select] = useState(restored?.selected ?? 0);
   const [notes, setNotes] = useState(restored?.notes ?? {});
+  const [rules,setRules] = useState<Reading[]>(restored?.rules ?? []);
+  const read = useMemo(()=>makeReader(rules),[rules]);
+  const [concise,setConcise] = useState(restored?.concise ?? !restored?.script);
   const [directed,setDirected] = useState(restored?.directed ?? !restored?.script);
   const [overrides,setOverrides] = useState<Score>(restored?.overrides ?? {});
   const [analyzeSolo,setAnalyzeSolo] = useState(false);
@@ -115,12 +122,12 @@ function StoryVoiceApp() {
   const [error, setError] = useState("");
   useEffect(() => {
     try {
-      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses, directed, overrides } satisfies Session));
+      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses, directed, overrides, concise, rules } satisfies Session));
       setUnsaved(false);
     } catch {
       setUnsaved(true);
     }
-  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses, directed, overrides]);
+  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses, directed, overrides, concise, rules]);
 
   const preset = MOODS.find((p) => p.id === presetId) ?? STYLE_PRESETS[0];
   const chars = useMemo(() => script?.characters ?? [], [script]);
@@ -143,16 +150,16 @@ function StoryVoiceApp() {
   const replyTakes = opening && v3 ? takes.filter(t => t.segIds[0] > opening.friend && t.segIds[0] <= opening.end) : [];
   const voiceFor = useCallback((c: Take) => c.voice ?? voices[c.speaker] ?? "", [voices]);
   const instructionsFor = useCallback((c: Take) =>
-    c.direction ?? (directed ? directTake(c,charById[c.speaker],preset.instructions,score,notes)
+    c.direction ?? (directed && concise ? shortDirection(c,preset.id,score,notes) : directed ? directTake(c,charById[c.speaker],preset.instructions,score,notes)
       : pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]])),
-    [charById, preset.instructions, notes,directed,score]);
+    [charById, preset, notes,directed,score,concise]);
 
   const clipKey = useCallback(
     (c: Take) => {
       const voice = voiceFor(c);
-      return `${model?.id}|${voice}|${shortHash(instructionsFor(c))}|${shortHash(c.text)}`;
+      return `${model?.id}|${voice}|${shortHash(instructionsFor(c))}|${shortHash(read(c.text))}`;
     },
-    [instructionsFor, voiceFor, model?.id],
+    [instructionsFor, voiceFor, model?.id, read],
   );
 
   /* ---------------- step 1: find characters ---------------- */
@@ -175,6 +182,7 @@ function StoryVoiceApp() {
       const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers, score: j.score };
       setOverrides({});
       setDirected(true);
+      setConcise(true);
       setV3(false);
       setExpressive(false);
       setNotes({});
@@ -237,7 +245,7 @@ function StoryVoiceApp() {
         headers: { "Content-Type": "application/json", "x-openrouter-key": apiKey },
         body: JSON.stringify({
           model: model.id,
-          text: c.text,
+          text: read(c.text),
           voice: voiceFor(c),
           format: "auto",
           instructions: instructionsFor(c),
@@ -301,6 +309,8 @@ function StoryVoiceApp() {
     if (!apiKey) return openSettings();
     const list = sample !== undefined ? takes.slice(sample,sample+1) : replyOnly ? replyTakes : limit ? takes : chunks;
     if (!list.length) return;
+    if (list.some(t => new TextEncoder().encode(read(t.text)).length > 4000))
+      return setError("A pronunciation makes a clip too long. Shorten it before recording.");
     if (list.some(t => !voiceFor(t))) return setError("Choose a voice for each speaker before recording.");
     if (limit && v3 && list.some(c => [...c.text].length > 600)) return setError("Split lines longer than 600 characters before the V3 test.");
     setSources({});
@@ -382,6 +392,7 @@ function StoryVoiceApp() {
     select(0);
     setMinutes(0);
     setPauses({});
+    setRules([]);
     setStory("");
   }
 
@@ -537,6 +548,10 @@ function StoryVoiceApp() {
           </div>
         </div>
         {directed && <>
+          <div className="flex items-center gap-1">
+            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-ink" checked={concise} onChange={e=>{setConcise(e.target.checked);setFinal(null);}}/>Short voice directions</label>
+            <Info title="Delivery">Use the same short style across recordings and adjust only the emotion. Turn off to use the previous detailed prompts. New directions require new recordings.</Info>
+          </div>
           <p className="mt-2 text-sm text-muted">{Object.keys(script.score ?? {}).length ? "গল্পের আবেগ অনুযায়ী কণ্ঠের নির্দেশ তৈরি হয়েছে।" : "স্থানীয় শব্দের সূত্রে আবেগ বাছাই হয়েছে।"} Edit lines খুলে প্রতিটি লাইনের আবেগ বদলাতে পারবে।</p>
           <ol className="mt-3 divide-y divide-line">
             {script.segments.slice(0,3).map(s => <li key={s.id} className="flex items-center gap-3 py-2 text-sm">
@@ -546,6 +561,8 @@ function StoryVoiceApp() {
           </ol>
         </>}
       </section>
+      <Pronunciation rules={rules} change={r=>{setRules(r);setFinal(null);}}
+        preview={chunks.flatMap(t=>{const spoken=read(t.text);return spoken===t.text ? [] : [spoken];})}/>
       <details>
       <summary className="cursor-pointer border-y border-line py-3 text-sm font-medium">Edit lines · Speakers, emotion &amp; pauses</summary>
       <div className="my-3 flex items-baseline gap-2">
@@ -701,7 +718,7 @@ function StoryVoiceApp() {
           <summary className="cursor-pointer">Request details</summary>
           {takes.map((take,i) => <details className="mt-2 border-t border-line pt-2" key={i}>
             <summary className="cursor-pointer">{i+1}. {voiceFor(take)} · {[...take.text].length} chars · {sources[i] ?? (clipState[clipKey(take)] === "done" ? "Cached" : "Planned")}</summary>
-            <p className="my-2 whitespace-pre-wrap break-words">{take.text}</p>
+            <p className="my-2 whitespace-pre-wrap break-words">{read(take.text)}</p>
             <p className="whitespace-pre-wrap break-words text-xs text-muted">{model.id} · {take.pauseAfterMs} ms after{"\n"}{instructionsFor(take)}</p>
           </details>)}
         </details>}
