@@ -109,8 +109,14 @@ describe("key store", () => {
       },
     });
     expect(setKey("  sk-or-v1-abc  ")).toBe(true);
-    expect(m.get(KEY_STORAGE)).toBe("sk-or-v1-abc");
+    expect(m.get(KEY_STORAGE)).toMatch(/^obf1:/);
+    expect(m.get(KEY_STORAGE)).not.toContain("sk-or");
     expect(getKey()).toBe("sk-or-v1-abc");
+    // An older plain value still works and is upgraded to the scrambled form.
+    m.set(KEY_STORAGE, "sk-or-v1-old");
+    expect(getKey()).toBe("sk-or-v1-old");
+    expect(m.get(KEY_STORAGE)).toMatch(/^obf1:/);
+    expect(getKey()).toBe("sk-or-v1-old");
     expect(hasKey()).toBe(true);
     clearKey();
     expect(hasKey()).toBe(false);

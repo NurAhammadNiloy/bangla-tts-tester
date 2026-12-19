@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Info from "@/components/Info";
 import VoicePreviews from "@/components/VoicePreviews";
+import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
 import { bengaliRatio, codePointLength, DEFAULT_BENGALI_TEXT, SAMPLE_STORY } from "@/lib/bengali";
 import type { GenerationStats, RequestedFormat, SpeechModel } from "@/lib/openrouter/types";
 import { MAX_INPUT_CHARS } from "@/lib/validation";
@@ -43,6 +44,7 @@ interface Generated {
 }
 
 const CUSTOM_VOICE = "__custom__";
+const noSubscribe = () => () => {};
 
 function pickDefaultModel(list: SpeechModel[]): string {
   return pickDefaultSpeechModel(list.map((m) => m.id));
@@ -56,9 +58,13 @@ async function requestModels(): Promise<SpeechModel[]> {
 }
 
 export default function TtsTester() {
-  // The key lives only in this component's memory. It is never written to
-  // localStorage/sessionStorage/cookies and disappears on reload.
-  const [apiKey, setApiKey] = useState("");
+  // The key starts from the one saved on this device (Settings or "Save on this
+  // device" below); otherwise it lives only in this component's memory.
+  const savedKey = useSyncExternalStore(noSubscribe, getKey, () => "");
+  const [typedKey, setApiKey] = useState<string | null>(null);
+  const apiKey = typedKey ?? savedKey;
+  const [, setSaveTick] = useState(0);
+  const keySaved = apiKey.trim() !== "" && savedKey === apiKey.trim();
   const [showKey, setShowKey] = useState(false);
 
   const [models, setModels] = useState<SpeechModel[]>([]);
@@ -365,7 +371,7 @@ export default function TtsTester() {
       </header>
 
       {/* 1. API key */}
-      <Section step="1" title="OpenRouter API key" info="Your personal password for the AI voice service. Get one at openrouter.ai → Keys. It stays only in this browser tab and is forgotten when you reload. Each voice you generate is charged to your OpenRouter balance.">
+      <Section step="1" title="OpenRouter API key" info="Your personal password for the AI voice service. Get one at openrouter.ai → Keys. Kept only in this tab unless you tap “Save on this device”. Each voice you generate is charged to your OpenRouter balance.">
         <div className="flex gap-2">
           <input
             type={showKey ? "text" : "password"}
@@ -386,9 +392,28 @@ export default function TtsTester() {
             </button>
           )}
         </div>
+        {apiKey.trim() && (
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                saveKey(apiKey);
+                setSaveTick((t) => t + 1);
+              }}
+              disabled={keySaved}
+              className="btn-secondary text-sm disabled:opacity-60"
+            >
+              {keySaved ? "Saved on this device ✓" : "Save on this device"}
+            </button>
+            <Info title="Save on this device">
+              Keeps the key in this browser (phone or computer), so Voice Lab, the Video Maker and voice previews fill it in by
+              themselves next time. Only this browser has it. Remove it any time in Settings, or by deleting the key on openrouter.ai.
+            </Info>
+          </div>
+        )}
         <p className="mt-2 text-xs text-muted">
-          Kept only in this page&apos;s memory. It is sent over HTTPS to this app&apos;s server, used for one
-          request to OpenRouter, and never stored or logged. Reloading the page forgets it. Get a key at{" "}
+          Kept in this page&apos;s memory, or in this browser if you tap &quot;Save on this device&quot;. It is sent over HTTPS to
+          this app&apos;s server, used for one request to OpenRouter, and never stored or logged on the server. Get a key at{" "}
           <a className="underline" href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">
             openrouter.ai/settings/keys
           </a>
