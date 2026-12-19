@@ -12,7 +12,7 @@ let helperCache: { at: number; model: string | null } | null = null;
 /**
  * POST /api/script  { text }
  * Splits the story into narration/dialogue pieces in code, then asks a cheap
- * helper model (user's own key) who says each dialogue piece.
+ * helper model (user's own key) for speakers and changes in emotional delivery.
  * Returns { segments, characters, speakers, helperModel }.
  */
 export async function POST(req: Request) {
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
   if (!segments.length) return Response.json({ error: "No text found in the story." }, { status: 400 });
 
   // A story with no quoted dialogue needs no model at all.
-  if (!segments.some((s) => s.kind === "dialogue")) {
+  if (body.analyzeSolo !== true && !segments.some((s) => s.kind === "dialogue")) {
     return Response.json({ ...parseScript('{"characters":[],"speakers":[]}', segments), helperModel: null });
   }
 
@@ -50,7 +50,7 @@ export async function POST(req: Request) {
       model: helperCache.model,
       system: SCRIPT_SYSTEM,
       user: scriptUserPrompt(segments),
-      maxTokens: 8000,
+      maxTokens: Math.min(16000, 2000 + 34 * segments.filter(s => s.kind === "dialogue").length + Math.min(64, segments.length)*24),
       responseFormat: SCRIPT_SCHEMA as unknown as Record<string, unknown>,
     });
     return Response.json({ ...parseScript(content, segments), helperModel: helperCache.model });

@@ -11,6 +11,8 @@ import { LocalWav, VoiceFinish, finishAudio, useComparison, type Comparison } fr
 import type { SpeechModel } from "@/lib/openrouter/types";
 import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
 import { continuousPilot, postOpening, type Take } from "@/lib/continuousPilot";
+import { deliveryMap, directedChunks, directTake } from "@/lib/performance";
+import { tones, isTone, type Score } from "@/lib/emotions";
 import { DHAKA, pilotDirection } from "@/lib/pilot";
 import { castVoices, planChunks, type Character, type Chunk, type Script } from "@/lib/storyScript";
 import { clipStore, readySampleUrl, shortHash } from "@/lib/voicePreview";
@@ -33,6 +35,8 @@ interface Session {
   selected?: number;
   notes?: Record<number, string>;
   pilot?: number;
+  directed?: boolean;
+  overrides?: Score;
   pauses?: Record<number, number>;
 }
 
@@ -95,6 +99,9 @@ function StoryVoiceApp() {
   const [minutes, setMinutes] = useState(restored?.minutes ?? 0);
   const [selected, select] = useState(restored?.selected ?? 0);
   const [notes, setNotes] = useState(restored?.notes ?? {});
+  const [directed,setDirected] = useState(restored?.directed ?? !restored?.script);
+  const [overrides,setOverrides] = useState<Score>(restored?.overrides ?? {});
+  const [analyzeSolo,setAnalyzeSolo] = useState(false);
   const [pilot, setPilot] = useState(restored?.pilot ?? 6);
   const [pauses, setPauses] = useState(restored?.pauses ?? {});
   const [unsaved, setUnsaved] = useState(false);
@@ -108,18 +115,21 @@ function StoryVoiceApp() {
   const [error, setError] = useState("");
   useEffect(() => {
     try {
-      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses } satisfies Session));
+      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses, directed, overrides } satisfies Session));
       setUnsaved(false);
     } catch {
       setUnsaved(true);
     }
-  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses]);
+  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses, directed, overrides]);
 
   const preset = MOODS.find((p) => p.id === presetId) ?? STYLE_PRESETS[0];
   const chars = useMemo(() => script?.characters ?? [], [script]);
   const charById = useMemo(() => Object.fromEntries(chars.map((c) => [c.id, c])), [chars]);
   const color = (id: string) => COLORS[Math.max(0, chars.findIndex((c) => c.id === id)) % COLORS.length];
-  const chunks = useMemo(() => (script ? planChunks(script) : []), [script]);
+  const automatic = useMemo<Score>(() => script ? deliveryMap(script) : {},[script]);
+  const score = useMemo<Score>(() => ({...automatic,...overrides}),[automatic,overrides]);
+  const chunks = useMemo(() => !script ? [] : directed
+    ? directedChunks(script,score,pauses,notes) : planChunks(script), [script,directed,score,pauses,notes]);
 
   const [expressive, setExpressive] = useState(false);
   const [v3, setV3] = useState(false);
@@ -133,8 +143,9 @@ function StoryVoiceApp() {
   const replyTakes = opening && v3 ? takes.filter(t => t.segIds[0] > opening.friend && t.segIds[0] <= opening.end) : [];
   const voiceFor = useCallback((c: Take) => c.voice ?? voices[c.speaker] ?? "", [voices]);
   const instructionsFor = useCallback((c: Take) =>
-    c.direction ?? pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]]),
-    [charById, preset.instructions, notes]);
+    c.direction ?? (directed ? directTake(c,charById[c.speaker],preset.instructions,score,notes)
+      : pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]])),
+    [charById, preset.instructions, notes,directed,score]);
 
   const clipKey = useCallback(
     (c: Take) => {
@@ -157,15 +168,17 @@ function StoryVoiceApp() {
       const res = await fetch("/api/script", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-openrouter-key": key },
-        body: JSON.stringify({ text: episode }),
+        body: JSON.stringify({ text: episode, analyzeSolo }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error ?? `Request failed (HTTP ${res.status}).`);
-      const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers };
+      const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers, score: j.score };
+      setOverrides({});
+      setDirected(true);
       setV3(false);
       setExpressive(false);
       setNotes({});
-      setPilot(6);
+      setPilot(3);
       setPauses({});
       changeStep(false);
       setScript(s);
@@ -311,6 +324,7 @@ function StoryVoiceApp() {
     try {
       const ctx = new AudioContext({ sampleRate: RATE });
       const parts: Float32Array[] = [];
+      try {
       for (const [i, b] of blobs.entries()) {
         const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
         const mono = new Float32Array(buf.length);
@@ -329,7 +343,7 @@ function StoryVoiceApp() {
         }
         parts.push(mono.subarray(start));
       }
-      await ctx.close();
+      } finally { await ctx.close(); }
       setFinal({ ...finishAudio(parts, RATE), replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
@@ -437,13 +451,17 @@ function StoryVoiceApp() {
           <StoryDesk story={story} update={setStory} parts={parts} index={index} minutes={minutes}
             setMinutes={n => { setMinutes(n); select(0); }} select={select} busy={scriptBusy} />
         </div>
+        {episode && !/[“"]/.test(episode) && <div className="mt-3 flex items-center gap-2 text-sm">
+          <label className="flex min-h-11 items-center gap-2"><input type="checkbox" className="size-5 accent-ink" checked={analyzeSolo} disabled={scriptBusy} onChange={e => setAnalyzeSolo(e.target.checked)}/>AI emotion analysis · 1 paid request</label>
+          <Info title="Solo narration">Leave off to use simple local cues with no analysis charge. Turn on for context across the whole episode. Voice generation uses credits either way.</Info>
+        </div>}
         <button type="button" onClick={() => findCharacters(apiKey)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
           className="btn-primary mt-4 min-h-12 w-full text-base">
-          {scriptBusy ? "Finding characters…" : parts.length > 1 ? `Continue with episode ${index+1} →` : "Continue →"}
+          {scriptBusy ? "Reading the story…" : parts.length > 1 ? `Continue with episode ${index+1} →` : "Continue →"}
         </button>
         {(error || modelError) && <p role="alert" className="mt-3 text-sm text-bad">{error || modelError}</p>}
         {story && <p className={unsaved ? "mt-2 text-sm text-bad" : "mt-2 text-center text-xs text-muted"}>
-          {unsaved ? "Browser storage unavailable. Download your draft." : "Draft saved here · Continue to find speakers with OpenRouter."}</p>}
+          {unsaved ? "Browser storage unavailable. Download your draft." : /[“"]/.test(episode) ? "Draft saved · Speakers and emotion in one analysis." : "Draft saved on this device."}</p>}
         <p className="mt-5 text-center text-sm text-muted">সংলাপ “এভাবে” লিখলে আলাদা কণ্ঠ দেওয়া যাবে।</p>
         <LocalWav/>
       </div>
@@ -501,8 +519,29 @@ function StoryVoiceApp() {
         ))}
       </div>
 
+      <section className="my-4 border-t border-line pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-semibold">Voice direction</h2>
+          <div className="flex items-center gap-1">
+            <select className="min-h-11 rounded-lg border border-line bg-surface px-2 text-sm" aria-label="Voice direction" value={directed ? "auto" : "classic"}
+              onChange={e => {setDirected(e.target.value === "auto"); setV3(false); setPilot(3); setFinal(null); setSources({});}}>
+              <option value="auto">Story emotion</option><option value="classic">Classic</option>
+            </select>
+            <Info title="Voice direction">Story emotion groups short narration and directs each change in feeling. Classic uses the old line plan. Switching plans can require fresh recordings.</Info>
+          </div>
+        </div>
+        {directed && <>
+          <p className="mt-2 text-sm text-muted">{Object.keys(script.score ?? {}).length ? "গল্পের আবেগ অনুযায়ী কণ্ঠের নির্দেশ তৈরি হয়েছে।" : "স্থানীয় শব্দের সূত্রে আবেগ বাছাই হয়েছে।"} নিচে প্রতিটি লাইনের আবেগ বদলাতে পারবে।</p>
+          <ol className="mt-3 divide-y divide-line">
+            {script.segments.slice(0,3).map(s => <li key={s.id} className="flex items-center gap-3 py-2 text-sm">
+              <span className="min-w-0 flex-1 truncate story-text">{s.text}</span>
+              <span className="shrink-0 font-medium">{notes[s.id]?.trim() ? "Custom" : tones[score[s.id]][0]}</span>
+            </li>)}
+          </ol>
+        </>}
+      </section>
       <details>
-      <summary className="cursor-pointer border-y border-line py-3 text-sm font-medium">Advanced · Speakers, delivery &amp; pauses</summary>
+      <summary className="cursor-pointer border-y border-line py-3 text-sm font-medium">Edit lines · Speakers, emotion &amp; pauses</summary>
       <div className="my-3 flex items-baseline gap-2">
         <h2 className="text-sm font-semibold">Script</h2>
         <span className="text-xs tabular-nums text-muted">
@@ -540,14 +579,29 @@ function StoryVoiceApp() {
                 </span>
               </div>
               <div>
-                <p className={`story-text break-words text-[16px] ${c.speaker === "narrator" ? "" : "font-medium"}`}>{c.text}</p>
-                <div className="mt-2 flex items-center gap-1">
-                  <input aria-label={`Delivery for line ${i+1}`} maxLength={180} disabled={!!progress}
-                    className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-sm"
-                    placeholder="Delivery · e.g. slight smile" value={notes[c.segIds[0]] ?? ""}
-                    onChange={e => { setNotes({...notes, [c.segIds[0]]: e.target.value}); setFinal(null); }} />
-                  <Info title="Delivery">A short direction in English. Kept out of spoken text. Changing it needs a new recording for this line.</Info>
-                </div>
+                {(directed ? c.segIds : [c.segIds[0]]).map(id => <div key={id} className="mb-3">
+                  <p className={`story-text break-words text-[16px] ${c.speaker === "narrator" ? "" : "font-medium"}`}>{directed ? script.segments[id].text : c.text}</p>
+                  {directed && <div className="mt-2 flex items-center gap-1">
+                    <select className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-sm" aria-label={`Emotion for line ${id+1}`}
+                      disabled={!!notes[id]?.trim()} value={overrides[id] ?? ""} onChange={e => {
+                        const next = {...overrides};
+                        if (isTone(e.target.value)) next[id] = e.target.value;
+                        else delete next[id];
+                        setOverrides(next); setFinal(null);
+                      }}>
+                      <option value="">Auto · {tones[automatic[id]][0]}</option>
+                      {Object.entries(tones).map(([v,[label]]) => <option key={v} value={v}>{label}</option>)}
+                    </select>
+                    <Info title="Emotion">Auto follows this speaker. Choose a feeling to change only this line. A written direction takes priority.</Info>
+                  </div>}
+                  <div className="mt-2 flex items-center gap-1">
+                    <input aria-label={`Delivery for line ${id+1}`} maxLength={180} disabled={!!progress}
+                      className="min-h-10 min-w-0 flex-1 rounded border border-line bg-surface px-2 text-sm"
+                      placeholder="Optional direction" value={notes[id] ?? ""}
+                      onChange={e => { setNotes({...notes, [id]: e.target.value}); setFinal(null); }} />
+                    <Info title="Delivery">Write a short direction in English. Clear it to restore the emotion menu. Changes require a new recording for this clip.</Info>
+                  </div>
+                </div>)}
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-1">
                 {i < chunks.length - 1 && <div className="mt-1 flex items-center text-xs text-muted">
                   <label>Pause <select className="rounded border border-line bg-surface px-1 py-1" disabled={!!progress}
@@ -555,7 +609,7 @@ function StoryVoiceApp() {
                       setPauses({...pauses, [c.segIds.at(-1)!]: Number(e.target.value)});
                       setFinal(null);
                     }}>
-                    {[100,150,220,300,450,700,850,1200,1800].map(ms => <option key={ms} value={ms}>{ms} ms</option>)}
+                    {[100,130,150,220,250,300,450,700,850,1200,1800].map(ms => <option key={ms} value={ms}>{ms} ms</option>)}
                   </select></label>
                   <Info title="Pause">Target gap after this line in the joined audio. Cached recordings can be reused.</Info>
                 </div>}
@@ -588,7 +642,8 @@ function StoryVoiceApp() {
       <button className="my-3 min-h-10 text-sm underline" disabled={!!progress} onClick={() => {setSources({}); changeStep(false);}}>← Back to voices</button>
       <div className="rounded-2xl border border-line bg-surface p-4">
         <h2 className="text-lg font-semibold">Pilot test</h2>
-        <label className="my-3 flex min-h-10 items-center gap-2 font-medium">
+        {directed && <p className="my-2 text-sm text-muted">Story emotion · {chunks.length} clips · {chars.length} {chars.length === 1 ? "voice" : "voices"}</p>}
+        {!directed && <label className="my-3 flex min-h-10 items-center gap-2 font-medium">
           <input type="checkbox" className="size-5 accent-ink" checked={v3} disabled={!!progress}
             onChange={e => {
               setV3(e.target.checked);
@@ -601,17 +656,17 @@ function StoryVoiceApp() {
               }
             }}/>
           V3 · Continuous narration
-        </label>
+        </label>}
         <p className="my-2 text-sm text-muted">{v3
           ? opening ? "পোস্ট আর নিজের উত্তর রাফির কণ্ঠে। সজীবের জন্য আলাদা কণ্ঠ। এই পরীক্ষায় রাফির নির্দেশ স্বয়ংক্রিয়।"
             : "একই কণ্ঠের বর্ণনা একসঙ্গে রেকর্ড হবে। আলাদা বিরতি দিলে নতুন ক্লিপ শুরু হবে।"
           : "আগে অল্প কিছু লাইন শুনে দেখো। কোথায় থামবে তা বেছে নাও।"}</p>
-        <label className="label" htmlFor="pilot-end">Last line to include</label>
+        <label className="label" htmlFor="pilot-end">{directed ? "Last clip to include" : "Last line to include"}</label>
         <select id="pilot-end" disabled={!!progress} className="input min-w-0 truncate" value={pilotCount}
           onChange={e => {setPilot(Number(e.target.value)); setFinal(null); setSources({});}}>
           {chunks.map((c,i) => <option key={i} value={i+1}>{i+1}. {c.text.slice(0,70)}</option>)}
         </select>
-        <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} lines · {takes.length} clips · {takes.filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
+        <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} {directed ? "clips" : "lines"} · {takes.filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
         {replyTakes.length > 0 && <div className="my-4 border-y border-line py-3">
           <label className="flex min-h-11 items-center gap-2 font-semibold">
             <input type="checkbox" className="size-5 accent-ink" checked={expressive} disabled={!!progress}
@@ -625,7 +680,17 @@ function StoryVoiceApp() {
             <Info title="Test reply">Records only the selected lines after Sajib’s joke through the deleted comment. New clips use credits. The pilot reuses saved clips.</Info>
           </div>
         </div>}
-        {v3 && <details className="mb-4 text-sm">
+        {directed && <div className="mb-4 max-h-72 overflow-y-auto border-y border-line">
+          {takes.map((t,i) => <div key={i} className="border-b border-line py-3 last:border-0">
+            <div className="flex justify-between gap-2 text-sm font-medium">
+              <span className="truncate">{i+1}. {charById[t.speaker].name} · {voiceFor(t)}</span>
+              <span className="shrink-0 text-muted">{clipState[clipKey(t)] === "done" ? "Saved" : "New"}</span>
+            </div>
+            <p className="mt-1 line-clamp-2 break-words story-text">{t.text}</p>
+            <p className="mt-2 break-words text-sm text-muted">{t.segIds.map(id => notes[id]?.trim() || tones[score[id]][0]).join(" → ")}</p>
+          </div>)}
+        </div>}
+        {(v3 || directed) && <details className="mb-4 text-sm">
           <summary className="cursor-pointer">Request details</summary>
           {takes.map((take,i) => <details className="mt-2 border-t border-line pt-2" key={i}>
             <summary className="cursor-pointer">{i+1}. {voiceFor(take)} · {[...take.text].length} chars · {sources[i] ?? (clipState[clipKey(take)] === "done" ? "Cached" : "Planned")}</summary>
@@ -634,7 +699,7 @@ function StoryVoiceApp() {
           </details>)}
         </details>}
         <button className="btn-primary min-h-12 w-full" disabled={!!progress || !pilotCount} onClick={() => makeAudio(pilotCount)}>
-          {v3 ? "Generate V3 pilot" : pilotCount === chunks.length ? "Generate all lines" : "Generate pilot"}
+          {v3 ? "Generate V3 pilot" : pilotCount === chunks.length ? "Generate all lines" : pilotCount === 1 ? "Test first clip" : "Generate pilot"}
         </button>
       </div>
       {error && <p className="mt-4 text-sm text-bad">{error}</p>}
@@ -671,7 +736,7 @@ function StoryVoiceApp() {
               <h2 className="text-lg font-semibold">Full audio</h2>
               <p className="my-2 text-sm text-muted">সব ঠিক থাকলে পুরোটা তৈরি করো। আগের রেকর্ডিং আবার ব্যবহার হবে।</p>
               <button onClick={() => makeAudio()} className="btn-secondary min-h-12 w-full">
-                {parts.length > 1 ? `Generate episode ${index+1}` : `Generate all ${chunks.length} lines`}
+                {parts.length > 1 ? `Generate episode ${index+1}` : `Generate all ${chunks.length} ${directed ? "clips" : "lines"}`}
               </button>
             </div>
           )}

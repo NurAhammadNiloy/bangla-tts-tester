@@ -27,3 +27,9 @@ Request details show the submitted text, voice, model, intended gap and instruct
 The player starts on Original. Choose Polished to preview gentle phrase volume adjustments and shorter quiet gaps over 520 ms within each clip. The download follows your selection. Both versions use the same generated audio and require no extra API calls. Pauses inserted between clips stay intact.
 
 On the story page, **Polish an existing WAV** accepts a mono WAV up to 32 MB locally without a key. An imported file has no clip boundaries, so intentional dramatic pauses can also be shortened. Use a voice-only recording and listen before exporting. Original keeps the imported file unchanged.
+
+### Story emotion
+
+New casts start with Story emotion. The same analysis that finds dialogue speakers also proposes up to 64 changes in feeling, tracked separately per speaker. With no quoted dialogue, the default is local word matching. The optional AI analysis box adds one paid analysis for a solo story. A model can misread subtext. Check the first three lines in Voices and open Edit lines to override any feeling. A written direction takes priority.
+
+Short consecutive narration lines form takes of up to four lines and 600 Unicode code points. Dialogue is separate. The Audio page shows the proposed takes and lets you test one before recording more. Use Original first to judge emotion. Classic under Voice direction keeps the earlier workflow, including the optional V3 pilot. Existing saved sessions open in Classic until switched.

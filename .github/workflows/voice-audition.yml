@@ -1,0 +1,32 @@
+name: One-time Bangla voice audition
+on:
+  push:
+    branches: [feature/story-desk]
+    paths: ['scripts/audition.request']
+permissions:
+  contents: read
+jobs:
+  audition:
+    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '190d040cbe0de834a605579f5fa1b7bf3e8499e1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Record one fictional scene
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          VOICE_AUDITION: one-time
+        run: node_modules/.bin/vitest run tests/audition.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Bangla-audition
+          path: audition/*.wav
+          retention-days: 1
+          if-no-files-found: warn
