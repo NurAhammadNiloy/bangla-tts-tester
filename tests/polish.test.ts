@@ -32,3 +32,14 @@ describe("local voice polish", () => {
     expect(out.every(v => Math.abs(v)<=1)).toBe(true);
   });
 });
+
+it("lifts a sustained soft phrase more than a brief sound without clipping", () => {
+  const spoken = run(1200,.04);
+  spoken[3000]=.12;
+  const out = polishTake(spoken,24000);
+  expect(out[10000]).toBeGreaterThan(.08);
+  expect(out[10000]).toBeLessThan(.097);
+  expect(out[3000]).toBeLessThan(.29);
+  const noise = run(1200,.004);
+  expect(polishTake(noise,24000)[3000]).toBeCloseTo(.004);
+});

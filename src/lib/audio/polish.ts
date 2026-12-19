@@ -25,8 +25,8 @@ export function polishTake(samples: Float32Array, rate: number): Float32Array {
     }
   }
 
-  // Gently level active speech only. Cap the boost at 3.2 dB and avoid
-  // driving any phrase above -1 dBFS. Never boost very low room noise.
+  // Give sustained quiet speech more room than brief sounds. Apply one
+  // gain per phrase so breaths and syllables keep their original dynamics.
   let start = 0;
   for (const gap of [...gaps, { start: samples.length, end: samples.length }]) {
     const end = gap.start;
@@ -38,7 +38,9 @@ export function polishTake(samples: Float32Array, rate: number): Float32Array {
     }
     if (count >= ms(45) && peak > 0.07) {
       const rms = Math.sqrt(sum/count);
-      const gain = Math.min(0.89/peak, 1.445, Math.max(0.82, (0.155/rms)**0.65));
+      const quietSpeech = count >= ms(280) && end-start >= ms(600) && rms < 0.09;
+      const gain = Math.min(0.89/peak, quietSpeech ? 2.4 : 1.445,
+        Math.max(0.82, (0.155/rms)**(quietSpeech ? 0.88 : 0.65)));
       const ramp = ms(30);
       for (let i = start; i < end; i++) {
         const blend = Math.min(1, (i-start)/ramp, (end-1-i)/ramp);

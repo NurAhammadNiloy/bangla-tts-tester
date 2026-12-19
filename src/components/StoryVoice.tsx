@@ -102,7 +102,7 @@ function StoryVoiceApp() {
   const [directed,setDirected] = useState(restored?.directed ?? !restored?.script);
   const [overrides,setOverrides] = useState<Score>(restored?.overrides ?? {});
   const [analyzeSolo,setAnalyzeSolo] = useState(false);
-  const [pilot, setPilot] = useState(restored?.pilot ?? 6);
+  const [pilot, setPilot] = useState(restored?.pilot ?? 3);
   const [pauses, setPauses] = useState(restored?.pauses ?? {});
   const [unsaved, setUnsaved] = useState(false);
   const parts = useMemo(() => episodes(story, minutes), [story, minutes]);
@@ -290,15 +290,21 @@ function StoryVoiceApp() {
   }
 
   /* ---------------- step 3: whole story ---------------- */
-  const [final, setFinal] = useState<Comparison & { replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
+  const player = useRef<HTMLDivElement>(null);
+  const [final, setFinal] = useState<Comparison & { sample?: number; replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
   useComparison(final);
-  async function makeAudio(limit?: number, replyOnly = false) {
+  useEffect(() => {
+    if (final && !progress) player.current?.scrollIntoView({block:"center"});
+  }, [final,progress]);
+  async function makeAudio(limit?: number, replyOnly = false, sample?: number) {
     setError("");
     if (!apiKey) return openSettings();
-    const list = replyOnly ? replyTakes : limit ? takes : chunks;
+    const list = sample !== undefined ? takes.slice(sample,sample+1) : replyOnly ? replyTakes : limit ? takes : chunks;
     if (!list.length) return;
+    if (list.some(t => !voiceFor(t))) return setError("Choose a voice for each speaker before recording.");
     if (limit && v3 && list.some(c => [...c.text].length > 600)) return setError("Split lines longer than 600 characters before the V3 test.");
     setSources({});
+    setFinal(null);
     stopRef.current = false;
     setProgress({ done: 0, total: list.length });
     const blobs: (Blob | null)[] = new Array(list.length).fill(null);
@@ -308,7 +314,7 @@ function StoryVoiceApp() {
       while (next < list.length && !stopRef.current) {
         const i = next++;
         try {
-          blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [replyOnly ? takes.indexOf(list[i]) : i]: source})));
+          blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [sample ?? (replyOnly ? takes.indexOf(list[i]) : i)]: source})));
         } catch {
           blobs[i] = null;
         }
@@ -325,26 +331,26 @@ function StoryVoiceApp() {
       const ctx = new AudioContext({ sampleRate: RATE });
       const parts: Float32Array[] = [];
       try {
-      for (const [i, b] of blobs.entries()) {
-        const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
-        const mono = new Float32Array(buf.length);
-        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-          const d = buf.getChannelData(ch);
-          for (let s = 0; s < d.length; s++) mono[s] += d[s] / buf.numberOfChannels;
+        for (const [i, b] of blobs.entries()) {
+          const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
+          const mono = new Float32Array(buf.length);
+          for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+            const d = buf.getChannelData(ch);
+            for (let s = 0; s < d.length; s++) mono[s] += d[s] / buf.numberOfChannels;
+          }
+          let start = 0;
+          if (i > 0) {
+            const prev = list[i-1];
+            const last = parts.length - 1;
+            const gap = clipGap(parts[last], mono, RATE, pauses[prev.segIds.at(-1)!] ?? prev.pauseAfterMs);
+            parts[last] = parts[last].subarray(0, parts[last].length - gap.trimLeft);
+            if (gap.pad) parts.push(new Float32Array(gap.pad));
+            start = gap.trimRight;
+          }
+          parts.push(mono.subarray(start));
         }
-        let start = 0;
-        if (i > 0) {
-          const prev = list[i-1];
-          const last = parts.length - 1;
-          const gap = clipGap(parts[last], mono, RATE, pauses[prev.segIds.at(-1)!] ?? prev.pauseAfterMs);
-          parts[last] = parts[last].subarray(0, parts[last].length - gap.trimLeft);
-          if (gap.pad) parts.push(new Float32Array(gap.pad));
-          start = gap.trimRight;
-        }
-        parts.push(mono.subarray(start));
-      }
       } finally { await ctx.close(); }
-      setFinal({ ...finishAudio(parts, RATE), replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
+      setFinal({ ...finishAudio(parts, RATE), sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
@@ -478,7 +484,7 @@ function StoryVoiceApp() {
       <div className="mb-2 flex items-center gap-2">
         <h2 className="text-sm font-semibold">Cast</h2>
         <Info title="Cast">
-          Each character got a voice that fits (male or female, age). The round button plays this character&apos;s own first line from
+          Each character got a voice that fits (male or female, age). The round button plays this character&apos;s own first clip from
           your story (made once, then saved). ▷ plays the voice&apos;s ready-made sample. Change a voice and all of that character&apos;s
           lines change.
         </Info>
@@ -500,7 +506,7 @@ function StoryVoiceApp() {
             key={c.id}
             c={c}
             color={color(c.id)}
-            lines={chunks.filter((x) => x.speaker === c.id).length}
+            lines={script.segments.filter(s => script.speakers[s.id] === c.id).length}
             voice={voices[c.id] ?? ""}
             voices={model.voices}
             modelId={model.id}
@@ -531,7 +537,7 @@ function StoryVoiceApp() {
           </div>
         </div>
         {directed && <>
-          <p className="mt-2 text-sm text-muted">{Object.keys(script.score ?? {}).length ? "গল্পের আবেগ অনুযায়ী কণ্ঠের নির্দেশ তৈরি হয়েছে।" : "স্থানীয় শব্দের সূত্রে আবেগ বাছাই হয়েছে।"} নিচে প্রতিটি লাইনের আবেগ বদলাতে পারবে।</p>
+          <p className="mt-2 text-sm text-muted">{Object.keys(script.score ?? {}).length ? "গল্পের আবেগ অনুযায়ী কণ্ঠের নির্দেশ তৈরি হয়েছে।" : "স্থানীয় শব্দের সূত্রে আবেগ বাছাই হয়েছে।"} Edit lines খুলে প্রতিটি লাইনের আবেগ বদলাতে পারবে।</p>
           <ol className="mt-3 divide-y divide-line">
             {script.segments.slice(0,3).map(s => <li key={s.id} className="flex items-center gap-3 py-2 text-sm">
               <span className="min-w-0 flex-1 truncate story-text">{s.text}</span>
@@ -545,9 +551,9 @@ function StoryVoiceApp() {
       <div className="my-3 flex items-baseline gap-2">
         <h2 className="text-sm font-semibold">Script</h2>
         <span className="text-xs tabular-nums text-muted">
-          {doneCount} of {chunks.length} lines recorded
+          {doneCount} of {chunks.length} {directed ? "clips" : "lines"} recorded
         </span>
-        <Info title="Script">Tap a name to give the line to someone else. ▶ plays the line (records it first if needed). ↻ records it again.</Info>
+        <Info title="Script">Tap a name to give the line to someone else. Play records a missing clip first. Re-record uses credits. Each clip may contain several lines.</Info>
       </div>
       <ol className="border-t border-line">
         {chunks.map((c, i) => {
@@ -570,10 +576,10 @@ function StoryVoiceApp() {
                   ))}
                 </select>
                 <span className="mt-2 flex gap-1">
-                  <button type="button" onClick={() => playChunk(c)} disabled={!!progress || st === "making"} className="h-8 w-8 rounded-full border border-line text-xs" aria-label="Play this line">
-                    {st === "making" ? "…" : playing === k ? "■" : "▶"}
+                  <button type="button" onClick={() => playChunk(c)} disabled={!!progress || st === "making"} className="h-10 w-10 rounded-full border border-line text-xs" aria-label="Play this line">
+                    {st === "making" ? "…" : playing === k ? "■" : "▶︎"}
                   </button>
-                  <button type="button" onClick={() => playChunk(c, true)} disabled={!!progress || st === "making"} className="h-8 w-8 rounded-full border border-line text-xs" aria-label="Record this line again">
+                  <button type="button" onClick={() => playChunk(c, true)} disabled={!!progress || st === "making"} className="h-10 w-10 rounded-full border border-line text-xs" aria-label="Record this line again">
                     ↻
                   </button>
                 </span>
@@ -660,7 +666,7 @@ function StoryVoiceApp() {
         <p className="my-2 text-sm text-muted">{v3
           ? opening ? "পোস্ট আর নিজের উত্তর রাফির কণ্ঠে। সজীবের জন্য আলাদা কণ্ঠ। এই পরীক্ষায় রাফির নির্দেশ স্বয়ংক্রিয়।"
             : "একই কণ্ঠের বর্ণনা একসঙ্গে রেকর্ড হবে। আলাদা বিরতি দিলে নতুন ক্লিপ শুরু হবে।"
-          : "আগে অল্প কিছু লাইন শুনে দেখো। কোথায় থামবে তা বেছে নাও।"}</p>
+          : "আগে একটা ক্লিপ শুনে দেখো। নতুন রেকর্ডিংয়ে ক্রেডিট লাগবে।"}</p>
         <label className="label" htmlFor="pilot-end">{directed ? "Last clip to include" : "Last line to include"}</label>
         <select id="pilot-end" disabled={!!progress} className="input min-w-0 truncate" value={pilotCount}
           onChange={e => {setPilot(Number(e.target.value)); setFinal(null); setSources({});}}>
@@ -680,11 +686,12 @@ function StoryVoiceApp() {
             <Info title="Test reply">Records only the selected lines after Sajib’s joke through the deleted comment. New clips use credits. The pilot reuses saved clips.</Info>
           </div>
         </div>}
-        {directed && <div className="mb-4 max-h-72 overflow-y-auto border-y border-line">
+        {directed && <div className="mb-4 max-h-80 overflow-y-auto border-y border-line">
           {takes.map((t,i) => <div key={i} className="border-b border-line py-3 last:border-0">
-            <div className="flex justify-between gap-2 text-sm font-medium">
+            <div className="flex items-center justify-between gap-2 text-sm font-medium">
               <span className="truncate">{i+1}. {charById[t.speaker].name} · {voiceFor(t)}</span>
-              <span className="shrink-0 text-muted">{clipState[clipKey(t)] === "done" ? "Saved" : "New"}</span>
+              <button type="button" className="min-h-11 shrink-0 rounded-lg border border-line px-3 py-2 text-sm" disabled={!!progress}
+                onClick={() => makeAudio(pilotCount,false,i)}>{clipState[clipKey(t)] === "done" ? "Open saved" : "Test clip"} {i+1}</button>
             </div>
             <p className="mt-1 line-clamp-2 break-words story-text">{t.text}</p>
             <p className="mt-2 break-words text-sm text-muted">{t.segIds.map(id => notes[id]?.trim() || tones[score[id]][0]).join(" → ")}</p>
@@ -708,9 +715,9 @@ function StoryVoiceApp() {
       <div className="mt-4">
         <div className="mx-auto max-w-2xl px-4 py-3">
           {final && !progress && (
-            <div className="mb-3">
-              <p role="status" className="mb-2 text-sm font-semibold">{final.replyOnly ? "Rafi’s reply" : final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
-              <VoiceFinish key={final.original.url} pair={final} name={final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
+            <div ref={player} className="mb-3">
+              <p role="status" className="mb-2 text-sm font-semibold">{final.sample !== undefined ? `Clip ${final.sample+1}` : final.replyOnly ? "Rafi’s reply" : final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
+              <VoiceFinish key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
             </div>
           )}
           {progress ? (
@@ -731,7 +738,7 @@ function StoryVoiceApp() {
                 Stop
               </button>
             </div>
-          ) : !v3 && pilotCount < chunks.length && (
+          ) : !v3 && pilotCount < chunks.length && (!final || final.partial || final.sample !== undefined) && (
             <div className="mt-3 border-t border-line pt-5">
               <h2 className="text-lg font-semibold">Full audio</h2>
               <p className="my-2 text-sm text-muted">সব ঠিক থাকলে পুরোটা তৈরি করো। আগের রেকর্ডিং আবার ব্যবহার হবে।</p>
@@ -776,7 +783,7 @@ function CastCard(props: {
       >
         <span className="bangla text-lg font-semibold">{props.makingOwn ? "…" : props.playingOwn ? "■" : [...c.name][0]}</span>
         {!props.makingOwn && !props.playingOwn && (
-          <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[9px] text-bg">▶</span>
+          <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[9px] text-bg">▶︎</span>
         )}
       </button>
       <div className="bangla truncate font-semibold">{c.name}</div>
@@ -789,7 +796,7 @@ function CastCard(props: {
           value={voice}
           onChange={(e) => props.onVoice(e.target.value)}
           aria-label={`Voice for ${c.name}`}
-          className="min-w-0 flex-1 rounded-md border border-line bg-bg px-1.5 py-1 text-xs"
+          className="min-h-10 min-w-0 flex-1 rounded-md border border-line bg-bg px-1.5 py-1 text-sm"
         >
           {order
             .filter((g) => groups[g].length)
@@ -804,7 +811,7 @@ function CastCard(props: {
               </optgroup>
             ))}
         </select>
-        <button type="button" onClick={() => props.onPlaySample(voice)} aria-label={`Ready-made sample of ${voice}`} className="h-7 w-7 shrink-0 rounded-md border border-line text-[10px]">
+        <button type="button" onClick={() => props.onPlaySample(voice)} aria-label={`Ready-made sample of ${voice}`} className="h-10 w-8 shrink-0 rounded-md border border-line text-[10px]">
           ▷
         </button>
       </div>
