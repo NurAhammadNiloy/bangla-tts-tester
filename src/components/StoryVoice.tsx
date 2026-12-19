@@ -10,6 +10,7 @@ import Info from "@/components/Info";
 import { toWav } from "@/lib/audio/mix/wav";
 import type { SpeechModel } from "@/lib/openrouter/types";
 import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
+import { continuousPilot, postOpening, type Take } from "@/lib/continuousPilot";
 import { DHAKA, pilotDirection } from "@/lib/pilot";
 import { castVoices, planChunks, type Character, type Chunk, type Script } from "@/lib/storyScript";
 import { clipStore, readySampleUrl, shortHash } from "@/lib/voicePreview";
@@ -120,17 +121,25 @@ function StoryVoiceApp() {
   const color = (id: string) => COLORS[Math.max(0, chars.findIndex((c) => c.id === id)) % COLORS.length];
   const chunks = useMemo(() => (script ? planChunks(script) : []), [script]);
 
+  const [v3, setV3] = useState(false);
+  const [sources, setSources] = useState<Record<number,string>>({});
+  const opening = useMemo(() => script && postOpening(script), [script]);
   const pilotCount = Math.min(chunks.length, pilot);
-  const instructionsFor = useCallback((c: Chunk) =>
-    pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]]),
+  const takes = useMemo(() => {
+    const selected = chunks.slice(0,pilotCount);
+    return v3 && script ? continuousPilot(script, selected, { notes, pauses, available: model?.voices ?? [] }) : selected;
+  }, [chunks, pilotCount, v3, script, notes, pauses, model]);
+  const voiceFor = useCallback((c: Take) => c.voice ?? voices[c.speaker] ?? "", [voices]);
+  const instructionsFor = useCallback((c: Take) =>
+    c.direction ?? pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]]),
     [charById, preset.instructions, notes]);
 
   const clipKey = useCallback(
-    (c: Chunk) => {
-      const voice = voices[c.speaker] ?? "";
+    (c: Take) => {
+      const voice = voiceFor(c);
       return `${model?.id}|${voice}|${shortHash(instructionsFor(c))}|${shortHash(c.text)}`;
     },
-    [instructionsFor, voices, model?.id],
+    [instructionsFor, voiceFor, model?.id],
   );
 
   /* ---------------- step 1: find characters ---------------- */
@@ -151,6 +160,7 @@ function StoryVoiceApp() {
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error ?? `Request failed (HTTP ${res.status}).`);
       const s: Script = { segments: j.segments, characters: j.characters, speakers: j.speakers };
+      setV3(false);
       setNotes({});
       setPilot(6);
       setPauses({});
@@ -188,30 +198,31 @@ function StoryVoiceApp() {
       .then((keys) => {
         if (!live) return;
         const have = new Set(keys);
-        setClipState(Object.fromEntries(chunks.map((c) => [clipKey(c), have.has(clipKey(c)) ? "done" : "todo"])));
+        setClipState(Object.fromEntries([...chunks,...takes].map((c) => [clipKey(c), have.has(clipKey(c)) ? "done" : "todo"])));
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [chunks, clipKey]);
+  }, [chunks, takes, clipKey]);
 
-  async function record(c: Chunk, force = false): Promise<Blob> {
+  async function record(c: Take, force = false, log?: (source: string) => void): Promise<Blob> {
     const k = clipKey(c);
     if (!force) {
       const have = await clipStore().get(k).catch(() => undefined);
-      if (have) return have.blob;
+      if (have) { log?.("Cached"); return have.blob; }
     }
     if (!model) throw new Error("No voice model.");
     setClipState((m) => ({ ...m, [k]: "making" }));
     try {
+      log?.("Requested");
       const res = await fetch("/api/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-openrouter-key": apiKey },
         body: JSON.stringify({
           model: model.id,
           text: c.text,
-          voice: voices[c.speaker],
+          voice: voiceFor(c),
           format: "auto",
           instructions: instructionsFor(c),
           sampleRate: RATE,
@@ -263,12 +274,14 @@ function StoryVoiceApp() {
   }
 
   /* ---------------- step 3: whole story ---------------- */
-  const [final, setFinal] = useState<{ url: string; seconds: number; partial: boolean } | null>(null);
+  const [final, setFinal] = useState<{ url: string; seconds: number; partial: boolean; continuous: boolean } | null>(null);
   useEffect(() => () => { if (final) URL.revokeObjectURL(final.url); }, [final]);
   async function makeAudio(limit?: number) {
     setError("");
     if (!apiKey) return openSettings();
-    const list = limit ? chunks.slice(0, limit) : chunks;
+    const list = limit ? takes : chunks;
+    if (limit && v3 && list.some(c => [...c.text].length > 600)) return setError("Split lines longer than 600 characters before the V3 test.");
+    setSources({});
     stopRef.current = false;
     setProgress({ done: 0, total: list.length });
     const blobs: (Blob | null)[] = new Array(list.length).fill(null);
@@ -278,7 +291,7 @@ function StoryVoiceApp() {
       while (next < list.length && !stopRef.current) {
         const i = next++;
         try {
-          blobs[i] = await record(list[i]);
+          blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [i]: source})));
         } catch {
           blobs[i] = null;
         }
@@ -289,6 +302,7 @@ function StoryVoiceApp() {
     if (stopRef.current) { setProgress(null); return; }
     const failed = blobs.filter((b) => !b).length;
     if (failed) setProgress(null);
+    if (failed && v3) return setError("A take failed. Retry the pilot to reuse completed takes.");
     if (failed) return setError(`${failed} line(s) failed. Tap ↻ on the red lines, then make the audio again (finished lines are kept).`);
     try {
       const ctx = new AudioContext({ sampleRate: RATE });
@@ -320,7 +334,7 @@ function StoryVoiceApp() {
         o += p.length;
       }
       const wav = toWav([all], RATE);
-      setFinal({ url: URL.createObjectURL(new Blob([wav as BlobPart], { type: "audio/wav" })), seconds: total / RATE, partial: !!limit && limit < chunks.length });
+      setFinal({ url: URL.createObjectURL(new Blob([wav as BlobPart], { type: "audio/wav" })), seconds: total / RATE, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
@@ -574,18 +588,43 @@ function StoryVoiceApp() {
         </div>
       </div>
       </> : <>
-      <button className="my-3 min-h-10 text-sm underline" disabled={!!progress} onClick={() => changeStep(false)}>← Back to voices</button>
+      <button className="my-3 min-h-10 text-sm underline" disabled={!!progress} onClick={() => {setSources({}); changeStep(false);}}>← Back to voices</button>
       <div className="rounded-2xl border border-line bg-surface p-4">
         <h2 className="text-lg font-semibold">Pilot test</h2>
-        <p className="my-2 text-sm text-muted">{chunks.length === 1 ? "একটি লাইন আছে। নিচের বোতামে চাপ দিয়ে শুনে দেখো।" : "আগে অল্প কিছু লাইন শুনে দেখো। কোথায় থামবে তা বেছে নাও।"}</p>
+        <label className="my-3 flex min-h-10 items-center gap-2 font-medium">
+          <input type="checkbox" className="size-5 accent-ink" checked={v3} disabled={!!progress}
+            onChange={e => {
+              setV3(e.target.checked);
+              setFinal(null);
+              setSources({});
+              setError("");
+              if (e.target.checked && opening) {
+                const end = chunks.findIndex(c => c.segIds.includes(opening.end));
+                if (end >= 0) setPilot(end+1);
+              }
+            }}/>
+          V3 · Continuous narration
+        </label>
+        <p className="my-2 text-sm text-muted">{v3
+          ? opening ? "পোস্ট আর নিজের উত্তর রাফির কণ্ঠে। সজীবের জন্য আলাদা কণ্ঠ। এই পরীক্ষায় রাফির নির্দেশ স্বয়ংক্রিয়।"
+            : "একই কণ্ঠের বর্ণনা একসঙ্গে রেকর্ড হবে। আলাদা বিরতি দিলে নতুন ক্লিপ শুরু হবে।"
+          : "আগে অল্প কিছু লাইন শুনে দেখো। কোথায় থামবে তা বেছে নাও।"}</p>
         <label className="label" htmlFor="pilot-end">Last line to include</label>
         <select id="pilot-end" disabled={!!progress} className="input min-w-0 truncate" value={pilotCount}
-          onChange={e => {setPilot(Number(e.target.value)); setFinal(null);}}>
+          onChange={e => {setPilot(Number(e.target.value)); setFinal(null); setSources({});}}>
           {chunks.map((c,i) => <option key={i} value={i+1}>{i+1}. {c.text.slice(0,70)}</option>)}
         </select>
-        <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} lines · {chunks.slice(0,pilotCount).filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
+        <p className="my-3 text-sm text-muted">{pilotCount} of {chunks.length} lines · {takes.length} clips · {takes.filter(c => clipState[clipKey(c)] !== "done").length} to record</p>
+        {v3 && <details className="mb-4 text-sm">
+          <summary className="cursor-pointer">Request details</summary>
+          {takes.map((take,i) => <details className="mt-2 border-t border-line pt-2" key={i}>
+            <summary className="cursor-pointer">{i+1}. {voiceFor(take)} · {[...take.text].length} chars · {sources[i] ?? (clipState[clipKey(take)] === "done" ? "Cached" : "Planned")}</summary>
+            <p className="my-2 whitespace-pre-wrap break-words">{take.text}</p>
+            <p className="whitespace-pre-wrap break-words text-xs text-muted">{model.id} · {take.pauseAfterMs} ms after{"\n"}{instructionsFor(take)}</p>
+          </details>)}
+        </details>}
         <button className="btn-primary min-h-12 w-full" disabled={!!progress || !pilotCount} onClick={() => makeAudio(pilotCount)}>
-          {pilotCount === chunks.length ? "Generate all lines" : "Generate pilot"}
+          {v3 ? "Generate V3 pilot" : pilotCount === chunks.length ? "Generate all lines" : "Generate pilot"}
         </button>
       </div>
       {error && <p className="mt-4 text-sm text-bad">{error}</p>}
@@ -595,10 +634,10 @@ function StoryVoiceApp() {
         <div className="mx-auto max-w-2xl px-4 py-3">
           {final && !progress && (
             <div className="mb-3">
-              <p role="status" className="mb-2 text-sm font-semibold">{final.partial ? "Pilot" : "Full audio"} · {fmt(final.seconds)}</p>
+              <p role="status" className="mb-2 text-sm font-semibold">{final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"} · {fmt(final.seconds)}</p>
               <div className="flex items-center gap-2">
               <audio controls src={final.url} className="h-10 min-w-0 flex-1" />
-              <a href={final.url} download={final.partial ? "golpo-first-part.wav" : "golpo-story.wav"} className="btn-secondary">
+              <a href={final.url} download={final.continuous ? "golpo-v3-pilot.wav" : final.partial ? "golpo-first-part.wav" : "golpo-story.wav"} className="btn-secondary">
                 Download
               </a>
               </div>
@@ -622,7 +661,7 @@ function StoryVoiceApp() {
                 Stop
               </button>
             </div>
-          ) : pilotCount < chunks.length && (
+          ) : !v3 && pilotCount < chunks.length && (
             <div className="mt-3 border-t border-line pt-5">
               <h2 className="text-lg font-semibold">Full audio</h2>
               <p className="my-2 text-sm text-muted">সব ঠিক থাকলে পুরোটা তৈরি করো। আগের রেকর্ডিং আবার ব্যবহার হবে।</p>

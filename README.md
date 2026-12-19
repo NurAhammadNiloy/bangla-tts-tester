@@ -15,3 +15,9 @@ Write or import a Bangla story, cast its speakers, and download 24 kHz mono WAV 
 The app saves a scrambled key in localStorage when you choose Save. This is not encryption. Use a limited key on a trusted device. API requests send it in the x-openrouter-key header to the server for calls to OpenRouter. The current text and directions live in localStorage and audio clips in IndexedDB. Clearing site data removes these local copies.
 
 Use Node 22, run `npm ci`, then `npm run dev`. For integration testing set server-side `OPENROUTER_BASE_URL` to a local mock and use a dummy key. Run `npx next typegen`, `npx tsc --noEmit`, `npx eslint src`, `npm test` and `npm run build` before pushing. Deployments from main are live.
+
+### V3 listening test
+
+On Audio, enable **V3 · Continuous narration**. Check Last line and Request details before generating. This opt-in test only changes the pilot. The post / friend / reply opening uses dedicated directions for the narrator and prefers Charon and Achird when available. It stops at the deleted comment by default. Explicit pause overrides can introduce more cuts. For other passages the test combines compatible narrator segments at up to 600 Unicode code points and keeps different delivery notes separate. Split any single oversized segment before testing.
+
+Request details show the submitted text, voice, model, intended gap and instructions, with the most recent cache/request source in memory. A cache hit needs the same browser origin, model, voice, direction and text. Download each take before changing settings. No cross-request voice lock is guaranteed. Pauses inside one generated clip are up to the voice model.
