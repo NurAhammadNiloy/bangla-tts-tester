@@ -21,3 +21,9 @@ Use Node 22, run `npm ci`, then `npm run dev`. For integration testing set serve
 On Audio, enable **V3 · Continuous narration**. Check Last line and Request details before generating. This opt-in test only changes the pilot. The post / friend / reply opening uses dedicated directions for the narrator and prefers Charon and Achird when available. It stops at the deleted comment by default. Explicit pause overrides can introduce more cuts. For other passages the test combines compatible narrator segments at up to 600 Unicode code points and keeps different delivery notes separate. Split any single oversized segment before testing.
 
 Request details show the submitted text, voice, model, intended gap and instructions, with the most recent cache/request source in memory. A cache hit needs the same browser origin, model, voice, direction and text. Download each take before changing settings. No cross-request voice lock is guaranteed. Pauses inside one generated clip are up to the voice model.
+
+### Compare audio
+
+The player starts on Original. Choose Polished to preview gentle phrase volume adjustments and shorter quiet gaps over 520 ms within each clip. The download follows your selection. Both versions use the same generated audio and require no extra API calls. Pauses inserted between clips stay intact.
+
+On the story page, **Polish an existing WAV** accepts a mono WAV up to 32 MB locally without a key. An imported file has no clip boundaries, so intentional dramatic pauses can also be shortened. Use a voice-only recording and listen before exporting. Original keeps the imported file unchanged.

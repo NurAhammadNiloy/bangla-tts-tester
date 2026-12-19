@@ -7,7 +7,7 @@ import { episodes, inspectEpisode } from "@/lib/storyDesk";
 import { clipGap } from "@/lib/audio/clipGap";
 import { validateApiKey } from "@/lib/validation";
 import Info from "@/components/Info";
-import { toWav } from "@/lib/audio/mix/wav";
+import { LocalWav, VoiceFinish, finishAudio, useComparison, type Comparison } from "./VoiceFinish";
 import type { SpeechModel } from "@/lib/openrouter/types";
 import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
 import { continuousPilot, postOpening, type Take } from "@/lib/continuousPilot";
@@ -274,8 +274,8 @@ function StoryVoiceApp() {
   }
 
   /* ---------------- step 3: whole story ---------------- */
-  const [final, setFinal] = useState<{ url: string; seconds: number; partial: boolean; continuous: boolean } | null>(null);
-  useEffect(() => () => { if (final) URL.revokeObjectURL(final.url); }, [final]);
+  const [final, setFinal] = useState<Comparison & { partial: boolean; continuous: boolean } | null>(null);
+  useComparison(final);
   async function makeAudio(limit?: number) {
     setError("");
     if (!apiKey) return openSettings();
@@ -326,15 +326,7 @@ function StoryVoiceApp() {
         parts.push(mono.subarray(start));
       }
       await ctx.close();
-      const total = parts.reduce((n, p) => n + p.length, 0);
-      const all = new Float32Array(total);
-      let o = 0;
-      for (const p of parts) {
-        all.set(p, o);
-        o += p.length;
-      }
-      const wav = toWav([all], RATE);
-      setFinal({ url: URL.createObjectURL(new Blob([wav as BlobPart], { type: "audio/wav" })), seconds: total / RATE, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
+      setFinal({ ...finishAudio(parts, RATE), continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
@@ -449,6 +441,7 @@ function StoryVoiceApp() {
         {story && <p className={unsaved ? "mt-2 text-sm text-bad" : "mt-2 text-center text-xs text-muted"}>
           {unsaved ? "Browser storage unavailable. Download your draft." : "Draft saved here · Continue to find speakers with OpenRouter."}</p>}
         <p className="mt-5 text-center text-sm text-muted">সংলাপ “এভাবে” লিখলে আলাদা কণ্ঠ দেওয়া যাবে।</p>
+        <LocalWav/>
       </div>
     );
   }
@@ -634,13 +627,8 @@ function StoryVoiceApp() {
         <div className="mx-auto max-w-2xl px-4 py-3">
           {final && !progress && (
             <div className="mb-3">
-              <p role="status" className="mb-2 text-sm font-semibold">{final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"} · {fmt(final.seconds)}</p>
-              <div className="flex items-center gap-2">
-              <audio controls src={final.url} className="h-10 min-w-0 flex-1" />
-              <a href={final.url} download={final.continuous ? "golpo-v3-pilot.wav" : final.partial ? "golpo-first-part.wav" : "golpo-story.wav"} className="btn-secondary">
-                Download
-              </a>
-              </div>
+              <p role="status" className="mb-2 text-sm font-semibold">{final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
+              <VoiceFinish key={final.original.url} pair={final} name={final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
             </div>
           )}
           {progress ? (
@@ -676,11 +664,6 @@ function StoryVoiceApp() {
 
     </div>
   );
-}
-
-function fmt(s: number) {
-  const m = Math.floor(s / 60);
-  return `${m}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 }
 
 function CastCard(props: {
