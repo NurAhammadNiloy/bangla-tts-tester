@@ -21,29 +21,15 @@ import { clipStore, readySampleUrl, shortHash } from "@/lib/voicePreview";
 import { STYLE_PRESETS, pickDefaultSpeechModel } from "@/lib/voiceDirector";
 import { groupVoices, voiceInfo } from "@/lib/voices";
 
-const SESSION = "golpo.voice.session.v1";
+import VoiceLibrary from "./VoiceLibrary";
+import Speakers from "./Speakers";
+import { SESSION,type Session } from "@/lib/voiceDraft";
 const RATE = 24000;
 const MOODS = [DHAKA, ...STYLE_PRESETS.slice(0, 5)];
 const COLORS = ["#6b6b70", "#2f6f8f", "#a04a5e", "#3f7d5a", "#7a5aa6", "#9a6a2f", "#2f7f7a", "#8a7a3a"];
 const noSubscribe = () => () => {};
 
 type ClipState = "todo" | "making" | "done" | "error";
-interface Session {
-  story: string;
-  script: Script | null;
-  voices: Record<string, string>;
-  presetId: string;
-  minutes?: number;
-  selected?: number;
-  notes?: Record<number, string>;
-  pilot?: number;
-  directed?: boolean;
-  concise?: boolean;
-  rules?: Reading[];
-  overrides?: Score;
-  pauses?: Record<number, number>;
-}
-
 function loadSession(): Session | null {
   try {
     const raw = localStorage.getItem(SESSION);
@@ -110,6 +96,7 @@ function StoryVoiceApp() {
   const [overrides,setOverrides] = useState<Score>(restored?.overrides ?? {});
   const [analyzeSolo,setAnalyzeSolo] = useState(false);
   const [pilot, setPilot] = useState(restored?.pilot ?? 3);
+  const [speeds,setSpeeds]=useState<Record<number,number>>(restored?.speeds??{});
   const [pauses, setPauses] = useState(restored?.pauses ?? {});
   const [unsaved, setUnsaved] = useState(false);
   const parts = useMemo(() => episodes(story, minutes), [story, minutes]);
@@ -122,12 +109,12 @@ function StoryVoiceApp() {
   const [error, setError] = useState("");
   useEffect(() => {
     try {
-      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses, directed, overrides, concise, rules } satisfies Session));
+      localStorage.setItem(SESSION, JSON.stringify({ story, script, voices, presetId, minutes, selected: index, notes, pilot, pauses, directed, overrides, concise, rules, speeds } satisfies Session));
       setUnsaved(false);
     } catch {
       setUnsaved(true);
     }
-  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses, directed, overrides, concise, rules]);
+  }, [story, script, voices, presetId, minutes, index, notes, pilot, pauses, directed, overrides, concise, rules, speeds]);
 
   const preset = MOODS.find((p) => p.id === presetId) ?? STYLE_PRESETS[0];
   const chars = useMemo(() => script?.characters ?? [], [script]);
@@ -187,6 +174,7 @@ function StoryVoiceApp() {
       setExpressive(false);
       setNotes({});
       setPilot(3);
+      setSpeeds({});
       setPauses({});
       changeStep(false);
       setScript(s);
@@ -214,6 +202,8 @@ function StoryVoiceApp() {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const stopRef = useRef(false);
 
+  const pending = useRef(new Map<string,Promise<Blob>>());
+  const fallback = useRef(new Map<string,Blob>());
   // Which chunks are already recorded (saved in this browser).
   useEffect(() => {
     let live = true;
@@ -222,7 +212,7 @@ function StoryVoiceApp() {
       .then((keys) => {
         if (!live) return;
         const have = new Set(keys);
-        setClipState(Object.fromEntries([...chunks,...takes].map((c) => [clipKey(c), have.has(clipKey(c)) ? "done" : "todo"])));
+        setClipState(Object.fromEntries([...chunks,...takes].map((c) => [clipKey(c), (have.has(clipKey(c)) || fallback.current.has(clipKey(c))) ? "done" : "todo"])));
       })
       .catch(() => undefined);
     return () => {
@@ -230,11 +220,26 @@ function StoryVoiceApp() {
     };
   }, [chunks, takes, clipKey]);
 
+
+  const [previous,setPrevious]=useState<Set<string>>(new Set());
+  const [cacheWarning,setCacheWarning]=useState(false);
   async function record(c: Take, force = false, log?: (source: string) => void): Promise<Blob> {
+    const k=clipKey(c);
+    const busy=pending.current.get(k);
+    if(busy)return busy;
+    const task=loadOrRecord(c,force,log);
+    pending.current.set(k,task);
+    try{return await task;}finally{pending.current.delete(k);}
+  }
+  async function loadOrRecord(c: Take, force = false, log?: (source:string)=>void):Promise<Blob> {
     const k = clipKey(c);
-    if (!force) {
-      const have = await clipStore().get(k).catch(() => undefined);
-      if (have) { log?.("Cached"); return have.blob; }
+    const store=clipStore();
+    const have=fallback.current.get(k) ?? (await store.get(k).catch(()=>undefined))?.blob;
+    if(!force && have){log?.("Cached");return have;}
+    if(new TextEncoder().encode(read(c.text)).length>4000) {
+      const problem="A pronunciation makes this clip too long. Shorten it before recording.";
+      setClipErr(old=>({...old,[k]:problem}));
+      throw Error(problem);
     }
     if (!model) throw new Error("No voice model.");
     setClipState((m) => ({ ...m, [k]: "making" }));
@@ -257,9 +262,18 @@ function StoryVoiceApp() {
         throw new Error(j.error ?? `HTTP ${res.status}`);
       }
       const blob = await res.blob();
-      await clipStore()
-        .put(k, { blob, ext: res.headers.get("x-audio-format") === "wav" ? "wav" : "mp3", createdAt: Date.now() })
-        .catch(() => undefined);
+      if (!blob.size) throw Error("Empty recording. Retry this clip.");
+      if(force && have){
+        fallback.current.set(k+"#old",have);
+        setPrevious(old=>new Set(old).add(k));
+      }
+      try {
+        await store.put(k,{blob,ext:res.headers.get("x-audio-format")==="wav"?"wav":"mp3",createdAt:Date.now()});
+        fallback.current.delete(k);
+      } catch {
+        fallback.current.set(k,blob);
+        setCacheWarning(true);
+      }
       setClipState((m) => ({ ...m, [k]: "done" }));
       setClipErr((m) => ({ ...m, [k]: "" }));
       return blob;
@@ -268,6 +282,21 @@ function StoryVoiceApp() {
       setClipErr((m) => ({ ...m, [k]: e instanceof Error ? e.message : "Failed" }));
       throw e;
     }
+  }
+
+  async function swapTake(c:Chunk){
+    const k=clipKey(c);
+    const old=fallback.current.get(k+"#old");
+    if(!old||pending.current.has(k))return;
+    const active=fallback.current.get(k)??(await clipStore().get(k).catch(()=>undefined))?.blob;
+    if(!active)return;
+    fallback.current.set(k+"#old",active);
+    fallback.current.set(k,old);
+    try {
+      await clipStore().put(k,{blob:old,ext:old.type==="audio/mpeg"?"mp3":"wav",createdAt:Date.now()});
+    } catch {setCacheWarning(true);}
+    setFinal(null);
+    playSrc(k+"#"+Date.now(),old);
   }
 
   /* ---------------- playback ---------------- */
@@ -311,7 +340,7 @@ function StoryVoiceApp() {
     if (!list.length) return;
     if (list.some(t => new TextEncoder().encode(read(t.text)).length > 4000))
       return setError("A pronunciation makes a clip too long. Shorten it before recording.");
-    if (list.some(t => !voiceFor(t))) return setError("Choose a voice for each speaker before recording.");
+    if (list.some(t => !voiceFor(t) || !model?.voices.includes(voiceFor(t)))) return setError("Choose a voice for each speaker before recording.");
     if (limit && v3 && list.some(c => [...c.text].length > 600)) return setError("Split lines longer than 600 characters before the V3 test.");
     setSources({});
     setFinal(null);
@@ -320,12 +349,14 @@ function StoryVoiceApp() {
     const blobs: (Blob | null)[] = new Array(list.length).fill(null);
     let next = 0;
     let done = 0;
+    let failure = "";
     const worker = async () => {
-      while (next < list.length && !stopRef.current) {
+      while (next < list.length && !stopRef.current && !failure) {
         const i = next++;
         try {
           blobs[i] = await record(list[i], false, source => setSources(old => ({...old, [sample ?? (replyOnly ? takes.indexOf(list[i]) : i)]: source})));
-        } catch {
+        } catch(e) {
+          failure ||= e instanceof Error ? e.message : "Recording failed";
           blobs[i] = null;
         }
         setProgress({ done: ++done, total: list.length });
@@ -335,11 +366,13 @@ function StoryVoiceApp() {
     if (stopRef.current) { setProgress(null); return; }
     const failed = blobs.filter((b) => !b).length;
     if (failed) setProgress(null);
+    if (failure) return setError(failure+" Recording paused. Retry to reuse finished clips.");
     if (failed && v3) return setError("A take failed. Retry the pilot to reuse completed takes.");
     if (failed) return setError(`${failed} line(s) failed. Tap ↻ on the red lines, then make the audio again (finished lines are kept).`);
     try {
       const ctx = new AudioContext({ sampleRate: RATE });
       const parts: Float32Array[] = [];
+      const playback:number[]=[];
       try {
         for (const [i, b] of blobs.entries()) {
           const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
@@ -357,10 +390,11 @@ function StoryVoiceApp() {
             if (gap.pad) parts.push(new Float32Array(gap.pad));
             start = gap.trimRight;
           }
+          playback[parts.length]=speeds[list[i].segIds[0]]??1;
           parts.push(mono.subarray(start));
         }
       } finally { await ctx.close(); }
-      setFinal({ ...finishAudio(parts, RATE), sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
+      setFinal({ ...finishAudio(parts, RATE, playback), sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
@@ -401,6 +435,7 @@ function StoryVoiceApp() {
   const title = episode.trim().split(/\n/)[0]?.slice(0, 60) ?? "";
 
   const step = !script || !model ? 1 : generate ? 3 : 2;
+  const draft:Session={story,script,voices,presetId,minutes,selected:index,notes,pilot,pauses,directed,overrides,concise,rules,speeds};
   const header = <>
     <div className="mb-5 flex items-center justify-between gap-2">
       <ol aria-label="Progress" className="flex items-center gap-2 text-sm">
@@ -417,6 +452,8 @@ function StoryVoiceApp() {
         </svg>Settings
       </button>
     </div>
+    {cacheWarning && <p role="alert" className="text-sm">Storage full. Download your audio before leaving this page.</p>}
+    <VoiceLibrary draft={draft} busy={scriptBusy || !!progress}/>
     <dialog ref={dialog} aria-labelledby="settings-heading" className="m-auto w-[min(92vw,26rem)] rounded-2xl border border-line bg-surface p-5 text-ink shadow-xl backdrop:bg-black/60">
       <form onSubmit={e => {
         e.preventDefault();
@@ -561,6 +598,15 @@ function StoryVoiceApp() {
           </ol>
         </>}
       </section>
+      <Speakers script={script} apply={(s,added)=>{
+        if(added && model){
+          const used = new Set(Object.values(voices));
+          const free=model.voices.filter(v=>!used.has(v));
+          const fresh=castVoices([added],free.length?free:model.voices);
+          setVoices({...voices,...fresh});
+        }
+        setScript(s);setFinal(null);
+      }}/>
       <Pronunciation rules={rules} change={r=>{setRules(r);setFinal(null);}}
         preview={chunks.flatMap(t=>{const spoken=read(t.text);return spoken===t.text ? [] : [spoken];})}/>
       <details>
@@ -626,6 +672,10 @@ function StoryVoiceApp() {
                   </div>
                 </div>)}
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-1">
+                <div className="flex items-center text-xs text-muted"><label>Pace <select aria-label={`Pace for clip ${i+1}`} className="min-h-10 rounded border border-line bg-surface px-2"
+                  value={speeds[c.segIds[0]]??1} onChange={e=>{setSpeeds({...speeds,[c.segIds[0]]:Number(e.target.value)});setFinal(null);}}>
+                  {[0.9,0.95,1,1.05,1.1].map(n=><option key={n} value={n}>{n}×</option>)}
+                </select></label><Info title="Pace">Only the Polished download changes. The original clip stays saved. No new voice request.</Info></div>
                 {i < chunks.length - 1 && <div className="mt-1 flex items-center text-xs text-muted">
                   <label>Pause <select className="rounded border border-line bg-surface px-1 py-1" disabled={!!progress}
                     value={pauses[c.segIds.at(-1)!] ?? c.pauseAfterMs} onChange={e => {
@@ -641,6 +691,7 @@ function StoryVoiceApp() {
                   {i+1 === pilotCount ? "Pilot ends here" : "End pilot here"}
                 </button><Info title="Pilot">Test from the start through this line. Changing the end reuses matching clips.</Info></span>
                 </div>
+                {previous.has(k) && <button className="min-h-11 text-sm underline" disabled={st==="making"} onClick={()=>swapTake(c)}>Swap with previous take</button>}
                 {st === "done" && <span className="text-[11px] text-ok">recorded</span>}
                 {clipErr[k] && <p className="mt-1 text-xs text-bad">{clipErr[k]}</p>}
               </div>
@@ -800,7 +851,7 @@ function CastCard(props: {
       >
         <span className="bangla text-lg font-semibold">{props.makingOwn ? "…" : props.playingOwn ? "■" : [...c.name][0]}</span>
         {!props.makingOwn && !props.playingOwn && (
-          <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[9px] text-bg">▶︎</span>
+          <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[9px] text-bg"><svg aria-hidden width="10" height="10" viewBox="0 0 10 10"><path fill="currentColor" d="M2 1v8l7-4z"/></svg></span>
         )}
       </button>
       <div className="bangla truncate font-semibold">{c.name}</div>

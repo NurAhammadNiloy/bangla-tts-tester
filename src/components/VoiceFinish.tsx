@@ -1,25 +1,21 @@
 import { useEffect, useState } from "react";
+import { paceSpeech } from "@/lib/audio/pace";
 import { polishTake } from "@/lib/audio/polish";
-import { toWav } from "@/lib/audio/mix/wav";
+import { monoBlob } from "@/lib/audio/monoBlob";
+import Mp3 from "./Mp3";
 
-type Track = { url: string; seconds: number };
+type Track = { wav?: Blob; url: string; seconds: number };
 export type Comparison = { original: Track; polished: Track };
 
 function track(parts: Float32Array[], rate: number): Track {
-  const mono = new Float32Array(parts.reduce((n, p) => n+p.length,0));
-  let offset = 0;
-  for (const part of parts) {
-    mono.set(part,offset);
-    offset += part.length;
-  }
-  const wav = toWav([mono], rate);
-  return { url: URL.createObjectURL(new Blob([wav as BlobPart], { type: "audio/wav" })), seconds: mono.length/rate };
+  const wav = monoBlob(parts,rate);
+  return { wav: rate===24000 ? wav : undefined, url: URL.createObjectURL(wav), seconds:(wav.size-44)/(2*rate) };
 }
 
-export function finishAudio(parts: Float32Array[], rate: number): Comparison {
+export function finishAudio(parts: Float32Array[], rate: number, speeds:number[] = []): Comparison {
   const original = track(parts,rate);
   try {
-    const polished = track(parts.map(p => polishTake(p,rate)),rate);
+    const polished = track(parts.map((p,i) => paceSpeech(polishTake(p,rate),rate,speeds[i]??1)),rate);
     return { original, polished };
   } catch (e) {
     URL.revokeObjectURL(original.url);
@@ -46,8 +42,9 @@ export function VoiceFinish({ pair, name }: { pair: Comparison; name: string }) 
       </button>)}
     </div>
     <audio key={picked.url} controls src={picked.url} className="w-full"/>
-    <p className="my-2 text-sm text-muted">Polished ধাপে দীর্ঘ বিরতি কমে আর ভলিউমের পার্থক্য কিছুটা কমে। এতে নতুন ক্রেডিট লাগে না।</p>
-    <a href={picked.url} download={name+(clean ? "-polished" : "")+".wav"} className="btn-secondary w-full">Download</a>
+    <p className="my-2 text-sm text-muted">Polished অডিওতে বিরতি, ভলিউম আর গতি ঠিক করা হয়। এতে নতুন ক্রেডিট লাগে না।</p>
+    <a href={picked.url} download={name+(clean ? "-polished" : "")+".wav"} className="btn-secondary min-h-11 w-full">Download WAV</a>
+    {picked.wav && <Mp3 key={"mp3-"+picked.url} wav={picked.wav} name={name+(clean ? "-polished" : "")}/>}
   </div>;
 }
 

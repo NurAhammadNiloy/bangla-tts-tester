@@ -5,7 +5,7 @@
 Write or import a Bangla story, cast its speakers, and download 24 kHz mono WAV audio. The video tools remain disabled. The steps below describe this branch.
 
 1. Write, paste, or open a UTF-8 text file. Use “Dialogue” for spoken replies on a single line. Put three hyphens on their own line for each episode break. Optional time targets balance whole lines at an estimated 130 words per minute. Preview each episode and adjust the cuts yourself.
-2. Save the draft as text before replacing it. This browser keeps one current draft and session. A text export includes manual cuts, without casting or delivery settings.
+2. Save the draft as text before replacing it. This browser keeps one current draft plus saved snapshots. A text export includes manual cuts, without casting or delivery settings.
 3. Press Continue. Enter your own OpenRouter key when prompted or in Settings. Only the selected episode (up to 40,000 characters) goes to casting. The helper chooses speakers for quoted dialogue. The app preserves the words. Review speaker names and voices.
 4. In Voices choose Dhaka story. Open Advanced for delivery notes or pauses. Continue to Audio, select the last line and generate the pilot. If all lines are selected, the one button generates the full recording. Notes control delivery and are separate from spoken words.
 5. Download the pilot before editing. Adjust one thing at a time. Pauses apply at clip boundaries in the joined recording. The editor accounts for near-silent edges and keeps a small buffer around speech. A change to a pause alone reuses cached audio. A new voice, text, or direction needs a fresh take. Changing the global mood can require all clips to be regenerated. Edit returns to the full draft and requires recasting.
@@ -35,3 +35,11 @@ New casts start with Story emotion. The same analysis that finds dialogue speake
 Short consecutive narration lines form takes of up to four lines and 600 Unicode code points. Dialogue is separate. The Audio page shows the proposed takes and lets you test one before recording more. Use Original first to judge emotion. Classic under Voice direction keeps the earlier workflow, including the optional V3 pilot. Existing saved sessions open in Classic until switched.
 
 On Audio, use Test clip beside a specific passage to make just that recording. The same saved clip is used in the full export. Check the recording count before starting. Polished can lift sustained soft speech by up to about 7.6 dB, with smaller adjustments for brief sounds. Very quiet speech and intentional pauses can be misclassified, so Original remains available.
+
+### Recording and sharing
+
+- New Story emotion sessions use concise, reusable cues. Existing sessions keep their earlier directions. Change the toggle in Voices to compare, keeping in mind that new directions need new recordings.
+- Pronunciation replaces whole words in spoken input only. Review the affected clips before recording. Use Add or fix speakers for missing characters, selected lines or merging duplicates. A re-recording keeps one previous take available to swap back during this session.
+- Use Saved stories for snapshots on this device. Export and import a .golpo.json to move the script, cast and edits. The OpenRouter key and audio are excluded. Download the master separately.
+- Pace changes apply to the polished audio at assembly time, using waveform overlap to keep pitch close to the recording. The same saved clips can be reused. Try small changes first.
+- Download WAV or choose Prepare MP3, then Download MP3. MP3 encoding is local, mono at 96 kbps for app-generated masters and polished imports. The external encoder is [LAME](https://lame.sourceforge.io/) through [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs/v/1.2.7), loaded separately under its LGPL license.
