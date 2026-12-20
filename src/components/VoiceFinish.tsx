@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { paceSpeech } from "@/lib/audio/pace";
 import { polishTake } from "@/lib/audio/polish";
 import { monoBlob } from "@/lib/audio/monoBlob";
+import { finishSpeech } from "@/lib/audio/master";
+import { rhythm } from "@/lib/audio/autoDirector";
 import Mp3 from "./Mp3";
 
 type Track = { wav?: Blob; url: string; seconds: number };
@@ -12,11 +14,16 @@ function track(parts: Float32Array[], rate: number): Track {
   return { wav: rate===24000 ? wav : undefined, url: URL.createObjectURL(wav), seconds:(wav.size-44)/(2*rate) };
 }
 
-export function finishAudio(parts: Float32Array[], rate: number, speeds:number[] = []): Comparison {
+export function finishAudio(parts: Float32Array[], rate: number, speeds:number[] = [],auto=false) {
   const original = track(parts,rate);
   try {
-    const polished = track(parts.map((p,i) => paceSpeech(polishTake(p,rate),rate,speeds[i]??1)),rate);
-    return { original, polished };
+    const processed=parts.map((p,i)=>{
+      const result=paceSpeech(polishTake(p,rate),rate,speeds[i]??1);
+      return auto ? finishSpeech(result,rate) : result;
+    });
+    const polished = track(processed,rate);
+    const timing=auto ? rhythm(processed,rate) : undefined;
+    return { original, polished, timing };
   } catch (e) {
     URL.revokeObjectURL(original.url);
     throw e;
@@ -31,8 +38,8 @@ export function useComparison(value: Comparison | null) {
   }, [value]);
 }
 
-export function VoiceFinish({ pair, name }: { pair: Comparison; name: string }) {
-  const [clean, setClean] = useState(false);
+export function VoiceFinish({ pair, name, auto=false }: { pair: Comparison; name: string; auto?:boolean }) {
+  const [clean, setClean] = useState(auto);
   const picked = clean ? pair.polished : pair.original;
   return <div className="my-3">
     <div className="mb-3 grid grid-cols-2 gap-2">

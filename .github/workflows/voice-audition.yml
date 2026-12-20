@@ -1,4 +1,4 @@
-name: One-time Charon continuity
+name: One-time auto voice pilot
 on:
   push:
     branches: [feature/story-desk]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   audition:
-    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '2ae19af401131da43a6e38a0e43440dec81d0d45'
+    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '5a0508197e4a8d6cd3bb9981b28bcdad41d37801'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Charon-check
+          name: Auto-check
           path: audition/
           retention-days: 1
           if-no-files-found: warn

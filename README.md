@@ -53,3 +53,23 @@ Pronunciation expands standalone Bangla or Latin integers up to eight digits and
 Compare narrators plays the same selected passage using available Gemini voices. Use selects a Gemini narrator and reuses an identical test clip. A separate ElevenLabs preview appears only for an available supported model and known voice. This preview uses Bengali language selection and no Gemini instructions. New recordings spend credits.
 
 After generation Voice check measures original clips locally. Pitch and volume outliers are relative to at least three neutral clips by the same speaker and voice. Pitch is estimated from voiced windows. Volume is median active-frame RMS in dBFS. Long pauses and repeated near-full-scale peaks are marked separately. These are listening cues, not speaker identification or a verdict on acting. Listen uses the clip already loaded. Only Retake requests a paid replacement after confirmation. The previous recording can be recovered in Edit lines during the same session.
+
+### Auto record story
+
+On the Story screen choose Auto record to process the selected episode in one run.
+This sends one script analysis (including solo stories), then records the
+uncached parts in Dhaka style. The original script stays unchanged. Pronunciation
+rules apply to speech only. Keep the tab open. Reloading never starts paid work.
+
+Auto compares at most two extra takes per run, one per priority clip. Low signal,
+clipping and voice outliers take priority over emotional turns. Each alternative
+uses a distinct cache key. The lower technical penalty wins, with ties going to
+the first recording. Review both in Voice check. If an optional recording fails,
+keep the original. Manual recording does not request automatic alternatives.
+
+Original is the assembled selection. Polished also handles pauses, rumble, peaks
+and strong sibilance. The pause comparison is a timing guide derived from a mixed
+reference. It measures the upper median of quiet runs of at least 180 ms using
+20 ms windows, 21 dB below the 85th percentile. Music affects this estimate.
+No reference recording is bundled. Listening is still needed to judge emotion,
+pronunciation, word accuracy and the cast.

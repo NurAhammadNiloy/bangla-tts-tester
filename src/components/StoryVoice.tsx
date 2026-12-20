@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { voiceStats,reviewClips,type CheckInput } from "@/lib/audio/voiceCheck";
+import { chooseTargets, takePenalty, secondDirection, referenceGapMs, MAX_ALTERNATES } from "@/lib/audio/autoDirector";
 import Pronunciation from "./Pronunciation";
 import { makeReader, priorMood, shortDirection, type Reading } from "@/lib/spoken";
 import StoryDesk from "./StoryDesk";
@@ -56,7 +57,12 @@ function StoryVoiceApp() {
   const [continueAfterKey, setContinueAfterKey] = useState(false);
   const [apiKey, setApiKey] = useState(getKey);
   const [generate, setGenerate] = useState(false);
-  function openSettings(resume = false) {
+  const [autoAfterKey,setAutoAfterKey]=useState(false);
+  const [autoJob,setAutoJob]=useState<Script|null>(null);
+  const [phase,setPhase]=useState("");
+  const started=useRef<Script|null>(null);
+  function openSettings(resume = false, auto=false) {
+    setAutoAfterKey(auto);
     setContinueAfterKey(resume);
     setKeyInput(apiKey);
     setKeyError("");
@@ -158,9 +164,9 @@ function StoryVoiceApp() {
   );
 
   /* ---------------- step 1: find characters ---------------- */
-  async function findCharacters(key: string) {
+  async function findCharacters(key: string, auto=false) {
     setError("");
-    if (!key) return openSettings(true);
+    if (!key) return openSettings(true,auto);
     if (!episode) return setError("Paste a story first.");
     const check = inspectEpisode(episode);
     if (check.error) return setError(check.error);
@@ -170,7 +176,7 @@ function StoryVoiceApp() {
       const res = await fetch("/api/script", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-openrouter-key": key },
-        body: JSON.stringify({ text: episode, analyzeSolo }),
+        body: JSON.stringify({ text: episode, analyzeSolo: auto || analyzeSolo }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error ?? `Request failed (HTTP ${res.status}).`);
@@ -184,7 +190,11 @@ function StoryVoiceApp() {
       setPilot(3);
       setSpeeds({});
       setPauses({});
-      changeStep(false);
+      if(auto){
+        setAutoRead(true);setJoined(true);setCasual(false);setPresetId(DHAKA.id);
+        setAutoJob(s);
+      }
+      changeStep(auto);
       setScript(s);
       setVoices(castVoices(s.characters, model?.voices ?? []));
       setFinal(null);
@@ -353,12 +363,21 @@ function StoryVoiceApp() {
 
   /* ---------------- step 3: whole story ---------------- */
   const player = useRef<HTMLDivElement>(null);
-  const [final, setFinal] = useState<Comparison & { checks: {take:Take;stats:CheckInput;flags:string[];audio:Blob}[]; sample?: number; replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
+  const [final, setFinal] = useState<Comparison & { report?:{tried:number;selected:number[];missed:number;gap:number|null;alternates:Record<number,Blob>}; checks: {take:Take;stats:CheckInput;flags:string[];audio:Blob}[]; sample?: number; replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
   useComparison(final);
   useEffect(() => {
     if (final && !progress) player.current?.scrollIntoView({block:"center"});
   }, [final,progress]);
-  async function makeAudio(limit?: number, replyOnly = false, sample?: number) {
+  // Only an explicit user action can enqueue a job. Restoring a saved script
+  // or replaying effects must never trigger paid recording.
+  const startAuto=useEffectEvent(()=>{ void makeAudio(undefined,false,undefined,true); });
+  useEffect(()=>{
+    if(!autoJob || autoJob!==script || !model || started.current===autoJob)return;
+    started.current=autoJob;
+    startAuto();
+  },[autoJob,script,model]);
+  async function makeAudio(limit?: number, replyOnly = false, sample?: number, auto=false) {
+    setPhase("Recording");
     setError("");
     if (!apiKey) return openSettings();
     audioRef.current?.pause();setPlaying(null);
@@ -389,7 +408,7 @@ function StoryVoiceApp() {
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    if (stopRef.current) { setProgress(null); return; }
+    if (stopRef.current) { setProgress(null); setError("Stopped. Completed clips are cached where storage permits."); return; }
     const failed = blobs.filter((b) => !b).length;
     if (failed) setProgress(null);
     if (failure) return setError(failure+" Recording paused. Retry to reuse finished clips.");
@@ -400,17 +419,53 @@ function StoryVoiceApp() {
       const parts: Float32Array[] = [];
       const playback:number[]=[];
       const metrics:CheckInput[]=[];
+      const clips:Float32Array[]=[];
+      const report={tried:0,selected:[] as number[],missed:0,gap:null as number|null,alternates:{} as Record<number,Blob>};
+      async function decode(b:Blob,i:number){
+        const buf=await ctx.decodeAudioData(await b.arrayBuffer());
+        const mono=new Float32Array(buf.length);
+        for(let ch=0;ch<buf.numberOfChannels;ch++){
+          const d=buf.getChannelData(ch);
+          for(let j=0;j<buf.length;j++)mono[j]+=d[j]/buf.numberOfChannels;
+        }
+        const take=list[i];
+        const stats={...voiceStats(mono,RATE),group:take.speaker+"|"+voiceFor(take),
+          expressive:take.segIds.some(id=>!!notes[id]?.trim() || (score[id]??"natural")!=="natural")};
+        return {mono,stats};
+      }
       try {
-        for (const [i, b] of blobs.entries()) {
-          const buf = await ctx.decodeAudioData(await b!.arrayBuffer());
-          const mono = new Float32Array(buf.length);
-          for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-            const d = buf.getChannelData(ch);
-            for (let s = 0; s < d.length; s++) mono[s] += d[s] / buf.numberOfChannels;
+        setPhase("Checking sound");
+        for (const [i,b] of blobs.entries()){
+          if(stopRef.current)return;
+          const clip=await decode(b!,i);
+          metrics.push(clip.stats);
+          clips.push(clip.mono);
+        }
+        if(auto){
+          const targets=chooseTargets(list,score,metrics);
+          setPhase("Comparing takes");
+          for(const [position,i] of targets.entries()){
+            if(stopRef.current)return;
+            setProgress({done:position,total:targets.length});
+            const t=list[i];
+            try {
+              const alt=await record({...t,direction:secondDirection(instructionsFor(t))});
+              const candidate=await decode(alt,i);
+              const others=metrics.filter((_,k)=>k!==i);
+              const words=read(t.text).trim().split(/\s+/).length;
+              const penalty=(row:CheckInput,pcm:Float32Array)=>takePenalty(row,others,pcm.length/RATE,words);
+              report.tried++;
+              if(penalty(candidate.stats,candidate.mono)<penalty(metrics[i],clips[i])){
+                report.alternates[i]=blobs[i]!;
+                clips[i]=candidate.mono;metrics[i]=candidate.stats;blobs[i]=alt;
+                report.selected.push(i+1);
+              }else report.alternates[i]=alt;
+            }catch{report.missed=targets.length-position;break;}
           }
-          const take=list[i];
-          metrics.push({...voiceStats(mono,RATE), group:take.speaker+"|"+voiceFor(take),
-            expressive:take.segIds.some(id=>!!notes[id]?.trim() || (score[id]??"natural")!=="natural")});
+          if(stopRef.current)return;
+          setPhase("Finishing audio");
+        }
+        for(const [i,mono] of clips.entries()){
           let start = 0;
           if (i > 0) {
             const prev = list[i-1];
@@ -426,10 +481,13 @@ function StoryVoiceApp() {
       } finally { await ctx.close(); }
       const flags=reviewClips(metrics);
       const checks=list.map((take,i)=>({take,stats:metrics[i],flags:flags[i],audio:blobs[i]!}));
-      setFinal({ checks,...finishAudio(parts, RATE, playback), sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
+      const result=finishAudio(parts,RATE,playback,auto);
+      report.gap=result.timing?.median??null;
+      setFinal({ checks,...result, report:auto?report:undefined, sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
       setError("Could not join the audio in this browser.");
     } finally {
+      if(stopRef.current)setError("Stopped. Completed clips can be reused.");
       setProgress(null);
     }
   }
@@ -494,7 +552,7 @@ function StoryVoiceApp() {
         if (!saveKey(check.value)) return setKeyError("This browser could not save the key. Check storage permissions.");
         setApiKey(check.value);
         dialog.current?.close();
-        if (continueAfterKey) void findCharacters(check.value);
+        if (continueAfterKey) void findCharacters(check.value,autoAfterKey);
       }}>
         <h2 id="settings-heading" className="text-xl font-semibold">{continueAfterKey ? "Connect OpenRouter" : "Settings"}</h2>
         <p className="my-3 text-sm text-muted">Character detection and audio use your OpenRouter credits. Your key is saved in this browser for this site and sent to our server with each request.</p>
@@ -538,12 +596,21 @@ function StoryVoiceApp() {
             setMinutes={n => { setMinutes(n); select(0); }} select={select} busy={scriptBusy} />
         </div>
         {episode && !/[“"]/.test(episode) && <div className="mt-3 flex items-center gap-2 text-sm">
-          <label className="flex min-h-11 items-center gap-2"><input type="checkbox" className="size-5 accent-ink" checked={analyzeSolo} disabled={scriptBusy} onChange={e => setAnalyzeSolo(e.target.checked)}/>AI emotion analysis · 1 paid request</label>
+          <label className="flex min-h-11 items-center gap-2"><input type="checkbox" className="size-5 accent-ink" checked={analyzeSolo} disabled={scriptBusy} onChange={e => setAnalyzeSolo(e.target.checked)}/>Manual mode · AI emotion analysis (paid)</label>
           <Info title="Solo narration">Leave off to use simple local cues with no analysis charge. Turn on for context across the whole episode. Voice generation uses credits either way.</Info>
         </div>}
+        <div className="mt-4 rounded-2xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-1 font-semibold">Auto voice
+            <Info title="Auto voice">AI reads the selected episode, casts speakers and directs the delivery. Compares technical quality on your device. Does not verify every spoken word. No story rewrite.</Info>
+          </div>
+          <p className="my-2 text-sm text-muted">নিজে থেকেই কণ্ঠ বাছবে, রেকর্ড করবে আর অডিও ঠিক করবে।</p>
+          <button type="button" onClick={()=>findCharacters(apiKey,true)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
+            className="btn-primary min-h-12 w-full">{scriptBusy?"Reading…":parts.length>1?"Auto record episode "+(index+1):"Auto record story"}</button>
+          <p className="mt-2 text-xs text-muted">Uses credits for one analysis, all uncached clips and up to {MAX_ALTERNATES} extra takes. Keep this page open.</p>
+        </div>
         <button type="button" onClick={() => findCharacters(apiKey)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
-          className="btn-primary mt-4 min-h-12 w-full text-base">
-          {scriptBusy ? "Reading the story…" : parts.length > 1 ? `Continue with episode ${index+1} →` : "Continue →"}
+          className="btn-secondary mt-4 min-h-12 w-full text-base">
+          {scriptBusy ? "Reading the story…" : parts.length > 1 ? `Continue with episode ${index+1} →` : "Choose voices first →"}
         </button>
         {(error || modelError) && <p role="alert" className="mt-3 text-sm text-bad">{error || modelError}</p>}
         {story && <p className={unsaved ? "mt-2 text-sm text-bad" : "mt-2 text-center text-xs text-muted"}>
@@ -778,8 +845,9 @@ function StoryVoiceApp() {
         </div>
       </div>
       </> : <>
+      {autoJob===script && !progress && !final && error && <button className="btn-primary w-full" onClick={()=>makeAudio(undefined,false,undefined,true)}>Resume auto recording · uses credits</button>}
       <button className="my-3 min-h-10 text-sm underline" disabled={!!progress} onClick={() => {setSources({}); changeStep(false);}}>← Back to voices</button>
-      <div className="rounded-2xl border border-line bg-surface p-4">
+      <div hidden={!!progress || !!final?.report} className="rounded-2xl border border-line bg-surface p-4">
         <h2 className="text-lg font-semibold">Pilot test</h2>
         {directed && <p className="my-2 text-sm text-muted">Story emotion · {chunks.length} clips · {chars.length} {chars.length === 1 ? "voice" : "voices"}</p>}
         {!directed && <label className="my-3 flex min-h-10 items-center gap-2 font-medium">
@@ -850,7 +918,14 @@ function StoryVoiceApp() {
           {final && !progress && (
             <div ref={player} className="mb-3">
               <p role="status" className="mb-2 text-sm font-semibold">{final.sample !== undefined ? `Clip ${final.sample+1}` : final.replyOnly ? "Rafi’s reply" : final.continuous ? "V3 pilot" : final.partial ? "Pilot" : "Full audio"}</p>
-              <VoiceFinish key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
+              {final.report && <div className="mb-3 rounded-xl border border-line p-3 text-sm">
+                <strong>Auto voice · {final.checks.length} clips</strong>
+                <p>{final.report.tried} alternate takes compared · {final.report.selected.length?"Second take used on clip "+final.report.selected.join(", "):"First takes kept"}</p>
+                {final.report.missed>0 && <p role="alert">Extra recording unavailable. Kept the first takes for {final.report.missed} clips.</p>}
+                {final.report.gap!==null && <p>Median pause {final.report.gap} ms · reference {referenceGapMs} ms</p>}
+                <p className="text-muted">Checks sound and timing. Listen for pronunciation and emotion.</p>
+              </div>}
+              <VoiceFinish auto={!!final.report} key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
               <details className="mt-4 border-t border-line pt-3 text-sm" open={final.checks.some(c=>c.flags.length>0)}>
                 <summary className="cursor-pointer font-semibold">Voice check · {final.checks.filter(c=>c.flags.length).length} to review</summary>
                 <p className="my-2 text-muted">মূল ক্লিপের আনুমানিক পিচ ও ভলিউম। একই কণ্ঠের অন্তত তিনটি স্বাভাবিক ক্লিপে পার্থক্য খোঁজা হয়। কণ্ঠ বদলেছে কি না শুনে দেখো।</p>
@@ -862,6 +937,7 @@ function StoryVoiceApp() {
                     <div className="flex flex-wrap gap-3">
                       <button className="min-h-11 underline" onClick={()=>{player.current?.querySelector("audio")?.pause();playSrc("review-"+i,audio);}}>
                         {playing==="review-"+i?"Stop":"Listen to clip "+(i+1)}</button>
+                      {final.report?.alternates[i] && <button className="min-h-11 underline" onClick={()=>{player.current?.querySelector("audio")?.pause();playSrc("other-"+i,final.report!.alternates[i]);}}>{playing==="other-"+i?"Stop":"Other take"}</button>}
                       {!v3 && <button className="min-h-11 underline" onClick={()=>{if(confirm("Use credits for one new recording? The previous take stays available in Edit lines."))void playChunk(take,true);}}>Retake · paid</button>}
                     </div>
                   </div>)}
@@ -874,7 +950,7 @@ function StoryVoiceApp() {
               <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rec" aria-hidden />
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex justify-between text-xs">
-                  <span>Recording</span>
+                  <span>{phase||"Recording"}</span>
                   <span className="tabular-nums text-muted">
                     {progress.done} / {progress.total}
                   </span>

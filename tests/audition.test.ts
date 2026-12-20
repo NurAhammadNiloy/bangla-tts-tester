@@ -4,7 +4,11 @@ import {POST as speak} from "@/app/api/tts/route";
 import {listSpeechModels} from "@/lib/openrouter/client";
 import {pickDefaultSpeechModel} from "@/lib/voiceDirector";
 import {splitStory,parseScript} from "@/lib/storyScript";
-import {directedChunks} from "@/lib/performance";
+import {POST as analyze} from "@/app/api/script/route";
+import {castVoices,type Script} from "@/lib/storyScript";
+import {voiceStats} from "@/lib/audio/voiceCheck";
+import {chooseTargets,secondDirection} from "@/lib/audio/autoDirector";
+import {deliveryMap,directedChunks} from "@/lib/performance";
 import {makeReader,priorMood,shortDirection} from "@/lib/spoken";
 import type {Score} from "@/lib/emotions";
 
@@ -39,27 +43,43 @@ it("keeps the friend's existing audio outside the two narrator takes",()=>{
   expect(parts[0].text).toContain("এগারোটায়");
   expect(parts.every(p=>p.instructions.includes("Dhaka")&&!p.text.includes("বন্ধুর প্রশ্ন"))).toBe(true);
 });
-it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!=="true")("Charon continuity",async()=>{
+it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!=="true")("one short automatic scene",async()=>{
   const key=process.env.OPENROUTER_API_KEY;
   if(!key||process.env.OPENROUTER_BASE_URL)throw Error("Missing live configuration");
-  const parts=plan();
-  parts.push(plan(true)[1]);
-  const solo=parseScript("{}",splitStory("সেদিন রাত ৯টায় বাসায় ফিরলাম। টেবিলের ওপর একটা পুরোনো ডিভিডি। খামের গায়ে শুধু একটা তারিখ লেখা। ২০০৭ সালের তেইশে ফেব্রুয়ারি।"));
-  const [take]=directedChunks(solo,{},{},{},true);
-  parts.push({text:makeReader([],true)(take.text),instructions:shortDirection(take,"dhaka-memory",{},{},undefined,"Charon")});
-  const models=await listSpeechModels();
-  const google=models.filter(m=>/^google\/gemini-.*tts/.test(m.id));
-  const gem=google.find(m=>m.id===pickDefaultSpeechModel(google.map(x=>x.id)));
-  const voice=gem?.voices.find(v=>v.toLowerCase()==="charon");
-  if(!voice || !gem || parts.length!==4)throw Error("Invalid plan");
+  const request=(body:object)=>new Request("https://localhost/",{method:"POST",headers:{"x-openrouter-key":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const text=`রাত ১১টায় আম্মার পুরোনো ফোনটা চালু করলাম। আমার ছোট বোন মিতু হেসে বলল,
+“ভাইয়া, এখনো তোর নামের পাশে ওই রাগী ছবিটা আছে?”
+আমি হেসে ফেললাম। তারপর খেয়াল করলাম, আম্মা আমার নম্বরটা কী নামে সেভ করে রেখেছিল।
+বাবা।
+ফোনটা মিতুর হাতে দিয়ে জানালার কাছে গিয়ে দাঁড়ালাম।`;
+  const models=(await listSpeechModels()).filter(m=>/^google\/gemini-.*tts/.test(m.id));
+  const model=models.find(m=>m.id===pickDefaultSpeechModel(models.map(x=>x.id)));
+  if(!model)throw Error("No live model");
+  const analysis=await analyze(request({text,analyzeSolo:true}));
+  if(!analysis.ok)throw Error("Analysis unavailable "+analysis.status);
+  const script:Script=await analysis.json();
+  const score=deliveryMap(script),read=makeReader([],true);
+  const list=directedChunks(script,score,{},{},true,read);
+  const cast=castVoices(script.characters,model.voices);
+  if(list.length!==3||list[1].speaker==="narrator"||list.some(t=>!cast[t.speaker]))throw Error("Unexpected cast");
   mkdirSync("audition",{recursive:true});
-  for(const [j,p] of parts.entries()){
-    const body={model:gem.id,text:p.text,voice,sampleRate:24000,format:"pcm",instructions:p.instructions};
-    const response=await speak(new Request("https://localhost/",{method:"POST",headers:{"x-openrouter-key":key,"Content-Type":"application/json"},body:JSON.stringify(body)}));
+  const rows=[];
+  const files:{index:number;alt:boolean}[]=[];
+  async function record(index:number,alt=false){
+    if(files.length>=4)throw Error("Limit");
+    const t=list[index],voice=cast[t.speaker];
+    const cue=shortDirection(t,"dhaka-memory",score,{},priorMood(t,script.speakers,score,{}),voice);
+    const response=await speak(request({model:model!.id,text:read(t.text),voice,sampleRate:24000,format:"pcm",instructions:alt?secondDirection(cue):cue}));
     if(!response.ok)throw Error("Speech status "+response.status);
-    const bytes=new Uint8Array(await response.arrayBuffer());
-    if(response.headers.get("x-audio-format")!=="wav"||bytes.length<4000)throw Error("Invalid clip");
-    writeFileSync("audition/"+j+".wav",bytes);
-    writeFileSync("audition/model.txt",gem.id+" "+voice);
+    const bytes=await response.arrayBuffer();
+    if(response.headers.get("x-audio-format")!=="wav"||bytes.byteLength<4000)throw Error("Invalid clip");
+    writeFileSync("audition/"+files.length+".wav",new Uint8Array(bytes));
+    files.push({index,alt});
+    const mono=Float32Array.from(new Int16Array(bytes,44),v=>v/32768);
+    return {...voiceStats(mono,24000),group:t.speaker+"|"+voice,expressive:t.segIds.some(id=>score[id]!=="natural")};
   }
+  for(const [i] of list.entries())rows.push(await record(i));
+  const [target]=chooseTargets(list,score,rows);
+  if(target!==undefined)await record(target,true);
+  writeFileSync("audition/pilot.json",JSON.stringify({model:model.id,text,script:{characters:script.characters,segments:script.segments,speakers:script.speakers,score:script.score},cast,files}));
 },480000);
