@@ -1,5 +1,5 @@
 import {it,expect,vi,afterEach} from "vitest";
-import {differences,referenceFor,reviewFlags,risk,verdict,wav64} from "@/lib/audio/listening";
+import {compareHeard,differences,referenceFor,reviewFlags,risk,verdict,wav64} from "@/lib/audio/listening";
 import {chooseTargets} from "@/lib/audio/autoDirector";
 import {POST} from "@/app/api/voice-review/route";
 import {isOpen} from "@/proxy";
@@ -61,4 +61,14 @@ it("fits a 55 second listening copy in the request without cutting its end",()=>
  expect(bytes.length).toBe(44+55*24000);
  expect(bytes.readInt16LE(bytes.length-40)).toBeGreaterThan(7000);
  expect(input.at(-1)).toBe(.25);
+});
+it("removes a reference echo without hiding genuine additional speech",()=>{
+ const ref="আমি বললাম পাখি ডাকলে আমার ভালো লাগে না।";
+ const line="মিতু খুব আস্তে বলল।";
+ expect(compareHeard(line,line+" "+ref,ref)).toEqual({referenceTail:true,diff:[]});
+ expect(compareHeard(line,line+" আমি বললাম",ref).diff).toHaveLength(2);
+ expect(compareHeard(line+" "+ref,line+" "+ref,ref).diff).toEqual([]);
+ expect(compareHeard(line,line+" আজ তুমি চলে আসবে।",ref).diff).toHaveLength(4);
+ expect(differences("ছোট বোন কলিংবেল দেড়শো টাকা","ছোটবোন কলিং বেল ১৫০ টাকা")).toEqual([]);
+ expect(differences("পুরনো কলিংবেল আজ","পুরোনো কলিং বেল কাল")).toEqual(["আজ → কাল"]);
 });

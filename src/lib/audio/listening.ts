@@ -5,7 +5,7 @@ import type {CheckInput} from "./voiceCheck";
 import {pcm16ToWav} from "./wav";
 
 export type Verdict={transcript:string;delivery:"fits"|"flat"|"overacted"|"wrong"|"unclear";voice:"same"|"changed"|"unclear";reason:string};
-export type Listening=Verdict & {diff:string[]; compared:boolean};
+export type Listening=Verdict & {diff:string[]; compared:boolean; referenceTail?:boolean};
 export function verdict(value:unknown):Verdict{
   if(!value||typeof value!=="object")throw Error("No review");
   const v=value as Verdict;
@@ -16,23 +16,51 @@ export function verdict(value:unknown):Verdict{
 }
 
 function tokens(text:string){
+  const equivalent:Record<string,string>={"কি":"কী","কিভাবে":"কীভাবে","পুরনো":"পুরোনো","উপর":"ওপর","তখনো":"তখনও","তাকালো":"তাকাল","হাসলো":"হাসল","চাপলো":"চাপল","করতো":"করত","বাজলো":"বাজল","দেড়শো":"একশো পঞ্চাশ","দেড়শ":"একশো পঞ্চাশ"};
   return normalizeSpeech(text.normalize("NFC").toLowerCase(),true,false)
+    .normalize("NFC").replace(/[\p{L}\p{M}]+/gu,w=>Object.hasOwn(equivalent,w)?equivalent[w]:w)
     .replace(/[\u200c\u200d]/g,"").match(/[\p{L}\p{M}\p{N}]+/gu)?.slice(0,750)??[];
 }
 
 // Minimal word edits. A transcript disagreement is evidence to replay a clip,
 // not proof of a reading error. Ignore punctuation, case and canonical forms.
 export function differences(expected:string,heard:string){
-  const a=tokens(expected),b=tokens(heard);
+  return edits(tokens(expected),tokens(heard));
+}
+
+// Remove a reference tail only if at least four of its opening words match
+// an extra suffix and the target's ending is present immediately before it.
+export function compareHeard(expected:string,heard:string,reference?:string){
+  const a=tokens(expected),b=tokens(heard),ref=tokens(reference??"");
+  if(ref.length>=4 && a.length>=2){
+    for(let i=Math.max(2,b.length-32);i<=b.length-4;i++){
+      if(a.at(-1)!==b[i-1] || a.at(-2)!==b[i-2])continue;
+      if(!ref.slice(0,4).every((word,k)=>word===b[i+k]))continue;
+      const suffix=b.slice(i),prefix=ref.slice(0,suffix.length);
+      if(edits(prefix,suffix).length>Math.floor(suffix.length/4))continue;
+      const diff=edits(a,b.slice(0,i));
+      if(diff.length+3<=edits(a,b).length)return {diff,referenceTail:true};
+    }
+  }
+  return {diff:edits(a,b),referenceTail:false};
+}
+
+function edits(a:string[],b:string[]){
+  if(a.join("")===b.join(""))return [];
   const d=Array.from({length:a.length+1},()=>new Uint16Array(b.length+1));
   for(let i=0;i<=a.length;i++)d[i][0]=i;
   for(let j=0;j<=b.length;j++)d[0][j]=j;
-  for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)
+  for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++){
     d[i][j]=a[i-1]===b[j-1]?d[i-1][j-1]:1+Math.min(d[i-1][j-1],d[i-1][j],d[i][j-1]);
+    if(i>1 && a[i-2]+a[i-1]===b[j-1])d[i][j]=Math.min(d[i][j],d[i-2][j-1]);
+    if(j>1 && b[j-2]+b[j-1]===a[i-1])d[i][j]=Math.min(d[i][j],d[i-1][j-2]);
+  }
   const out:string[]=[];
   let i=a.length,j=b.length;
   while(i||j){
     if(i&&j&&a[i-1]===b[j-1]){i--;j--;}
+    else if(i>1&&j&&a[i-2]+a[i-1]===b[j-1]&&d[i][j]===d[i-2][j-1]){i-=2;j--;}
+    else if(j>1&&i&&b[j-2]+b[j-1]===a[i-1]&&d[i][j]===d[i-1][j-2]){j-=2;i--;}
     else if(i&&j&&d[i][j]===d[i-1][j-1]+1)out.push(a[--i]+" → "+b[--j]);
     else if(i&&d[i][j]===d[i-1][j]+1)out.push("− "+a[--i]);
     else out.push("+ "+b[--j]);
@@ -44,10 +72,14 @@ export function cues(t:Chunk,score:Score){
   return t.segIds.map(id=>score[id]??"natural").filter((m,i,a)=>m!==a[i-1]);
 }
 
-export function referenceFor(i:number,rows:CheckInput[],clips:Float32Array[]){
+export function referenceIndex(i:number,rows:CheckInput[],clips:Float32Array[]){
   // Fixed initial reference for each cast member. Never compare across roles.
   const k=rows.findIndex((r,k)=>r.group===rows[i].group && r.level!==null && !r.clipped && clips[k].length>=60000);
-  return k<0||k===i?undefined:clips[k].subarray(0,144000);
+  return k===i?-1:k;
+}
+export function referenceFor(i:number,rows:CheckInput[],clips:Float32Array[]){
+  const k=referenceIndex(i,rows,clips);
+  return k<0?undefined:clips[k].subarray(0,144000);
 }
 
 export function reviewFlags(r:Listening){
