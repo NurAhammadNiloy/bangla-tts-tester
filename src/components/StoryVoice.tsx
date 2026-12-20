@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import Link from "next/link";
 import { voiceStats,reviewClips,type CheckInput } from "@/lib/audio/voiceCheck";
 import Pronunciation from "./Pronunciation";
-import { makeReader, shortDirection, type Reading } from "@/lib/spoken";
+import { makeReader, priorMood, shortDirection, type Reading } from "@/lib/spoken";
 import StoryDesk from "./StoryDesk";
 import { episodes, inspectEpisode } from "@/lib/storyDesk";
 import { clipGap } from "@/lib/audio/clipGap";
@@ -145,9 +145,9 @@ function StoryVoiceApp() {
   const replyTakes = opening && v3 ? takes.filter(t => t.segIds[0] > opening.friend && t.segIds[0] <= opening.end) : [];
   const voiceFor = useCallback((c: Take) => c.voice ?? voices[c.speaker] ?? "", [voices]);
   const instructionsFor = useCallback((c: Take) =>
-    c.direction ?? (directed && concise ? shortDirection(c,preset.id,score,notes,joined ? score[c.segIds[0]-1] : undefined) : directed ? directTake(c,charById[c.speaker],preset.instructions,score,notes)
+    c.direction ?? (directed && concise ? shortDirection(c,preset.id,score,notes,joined && script ? priorMood(c,script.speakers,score,notes) : undefined,joined ? voiceFor(c) : undefined) : directed ? directTake(c,charById[c.speaker],preset.instructions,score,notes)
       : pilotDirection(charById[c.speaker], preset.instructions, notes[c.segIds[0]])),
-    [charById, preset, notes,directed,score,concise,joined]);
+    [charById, preset, notes,directed,score,concise,joined,script,voiceFor]);
 
   const clipKey = useCallback(
     (c: Take) => {

@@ -1,6 +1,6 @@
 import { expect,it } from "vitest";
 import { reviewClips,voiceStats } from "@/lib/audio/voiceCheck";
-import { makeReader, shortDirection } from "@/lib/spoken";
+import { makeReader, priorMood, shortDirection } from "@/lib/spoken";
 import { parseScript,splitStory } from "@/lib/storyScript";
 import { directedChunks } from "@/lib/performance";
 
@@ -37,4 +37,18 @@ it("checks independent baselines, excluding acted and short passages",()=>{
     .toEqual([[],[],[],["Pitch shift","Level shift"],[],[]]);
   expect(reviewClips([base,shifted])).toEqual([[],[]]);
   expect(reviewClips([{...base,pitch:null,level:null,clipped:true,silence:1800}])[0]).toHaveLength(3);
+});
+
+it("keeps speaker changes separate and softens only the narrator's own emotional turn",()=>{
+  const take={speaker:"narrator",segIds:[1,2,3,4],text:"",pauseAfterMs:0};
+  const score={0:"tease",1:"amused",2:"natural",3:"tender",4:"hurt"} as const;
+  expect(priorMood(take,{0:"friend"},score,{})).toBeUndefined();
+  expect(priorMood(take,{0:"narrator"},score,{})).toBe("tease");
+  expect(priorMood(take,{0:"narrator"},score,{0:"firm"})).toBeUndefined();
+  const cue=shortDirection(take,"dhaka-memory",score,{},undefined,"Charon");
+  expect(cue).toContain("same natural pitch");
+  expect(cue).toContain("line 3 gentle, affectionate, let the smile fade");
+  expect(cue.match(/smile fade/g)).toHaveLength(1);
+  expect(shortDirection(take,"dhaka-memory",score,{3:"steady"})).not.toContain("smile fade");
+  expect(shortDirection({...take,speaker:"friend"},"dhaka-memory",score,{},undefined,"Charon")).not.toContain("same natural pitch");
 });

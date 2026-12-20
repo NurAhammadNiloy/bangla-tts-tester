@@ -48,17 +48,31 @@ const styles:Record<string,string> = {
   emotional:"intimate", horror:"suspenseful", comedy:"wry", drama:"dramatic", narrator:"measured"
 };
 
-export function shortDirection(t:Chunk, preset:string, score:Score, notes:Record<number,string>, preceding?:Tone) {
+export function priorMood(t:Chunk, speakers:Record<number,string>, score:Score, notes:Record<number,string>){
+  const previous=t.segIds[0]-1;
+  return speakers[previous]===t.speaker && !notes[previous]?.trim() ? score[previous] : undefined;
+}
+
+export function shortDirection(t:Chunk, preset:string, score:Score, notes:Record<number,string>, preceding?:Tone, voice?:string) {
   const role = t.speaker==="narrator" ? "personal storytelling" : "casual conversation";
   const base = ["Spoken Bangladeshi Bengali",role,styles[preset]].filter(Boolean).join(", ");
-  const changes = t.segIds.map(id=>notes[id]?.trim() || cues[score[id] ?? "natural"]);
-  const steps = changes.flatMap((cue,i)=>i && cue===changes[i-1] ? [] : [i ? "line "+(i+1)+" "+cue : cue]);
-  const first=t.segIds[0], mood=score[first];
-  if(preceding && !notes[first]?.trim()){
-    if(["amused","joy","tease"].includes(preceding) && ["grief","hurt","tender"].includes(mood))
-      steps[0]="let a lingering smile fade, "+steps[0];
-    if(["fear","tension"].includes(preceding) && mood==="relief")
-      steps[0]="release the held breath, settle into relief";
+  const memory = voice?.toLowerCase()==="charon" && t.speaker==="narrator" && preset==="dhaka-memory";
+  const anchor = memory ? " Tell one friend. Keep the same natural pitch and timbre, even in quotes. Connect phrases. No added laughs." : "";
+  const steps:string[]=[];
+  let previous=preceding;
+  for(const [i,id] of t.segIds.entries()){
+    const mood=score[id]??"natural", note=notes[id]?.trim();
+    if(i && !note && previous===mood)continue;
+    let cue=note||cues[mood];
+    // Let one neutral linking line carry a smile into a quieter reply.
+    const beforeBridge=i>=2 && previous==="natural" && !notes[t.segIds[i-2]]?.trim()
+      ? score[t.segIds[i-2]] : undefined;
+    if(!note && ["amused","joy","tease"].includes(beforeBridge??previous??"") && ["grief","hurt","tender"].includes(mood))
+      cue+=", let the smile fade";
+    if(!note && (previous==="fear"||previous==="tension") && mood==="relief")
+      cue="release the held breath, settle into relief";
+    steps.push((i ? "line "+(i+1)+" " : "")+cue);
+    previous=note ? undefined : mood;
   }
-  return pilotDirection(undefined,base+". "+steps.join(", then ")+".");
+  return pilotDirection(undefined,base+"."+anchor+" "+steps.join(", then ")+".");
 }

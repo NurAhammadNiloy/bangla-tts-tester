@@ -1,4 +1,4 @@
-name: One-time narrator comparison
+name: One-time Charon continuity
 on:
   push:
     branches: [feature/story-desk]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   audition:
-    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == 'e025205276130279ec56a4493178fac00dfee91f'
+    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '2ae19af401131da43a6e38a0e43440dec81d0d45'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Bangla-AB
+          name: Charon-check
           path: audition/
           retention-days: 1
           if-no-files-found: warn
