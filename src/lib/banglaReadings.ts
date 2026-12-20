@@ -25,6 +25,9 @@ export function normalizeSpeech(text:string,auto:boolean,spoken:boolean) {
     if(!auto)return v;
     if(Object.hasOwn(abbr,v))return abbr[v];
     const digits=v.replace(/[০-৯]/g,c=>String(c.charCodeAt(0)-0x9e6));
+    const hour=/^([1-9]|1[0-2])(টায়|টায়|টার|টা)$/.exec(digits);
+    if(hour && !/[+#@:/.,০-৯0-9-]$/.test(text.slice(0,i)))
+      return cardinal(Number(hour[1]))+hour[2];
     if(!/^(?:0|[1-9][0-9]{0,7})$/.test(digits))return v;
     // Do not guess codes, phones, dates, time stamps, decimals or separators.
     if(/[+#@-]$|[0-9০-৯][.,:/–-]$/.test(text.slice(Math.max(0,i-2),i)) ||
