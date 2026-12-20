@@ -1,13 +1,14 @@
-name: One-time listening pilot
+name: One-time listening recovery
 on:
   push:
     branches: [feature/story-desk]
     paths: ['scripts/audition.request']
 permissions:
   contents: read
+  actions: read
 jobs:
   audition:
-    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '2c36fc42645679277a181ded8ad24446c38e16d8'
+    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '6daaf0e63c85bccb618a3415148bbfa5f1f71518'
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -18,15 +19,21 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
-      - name: Record one fictional scene
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50640453587
+          name: Listening-check
+          path: saved-pilot
+      - name: Review two saved recordings
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          VOICE_AUDITION: one-time
-        run: node_modules/.bin/vitest run tests/audition.test.ts
+          RECOVER_AUDIO: one-time
+        run: node_modules/.bin/vitest run tests/recoverAudio.test.ts
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Listening-check
+          name: Recovered-check
           path: audition/
           retention-days: 1
           if-no-files-found: warn

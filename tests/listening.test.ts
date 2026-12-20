@@ -51,3 +51,14 @@ it("uses live audio-capable models, sends no expected text, validates output",as
  expect(await res.json()).toEqual(r);
  expect(mock).toHaveBeenCalledTimes(2);
 });
+it("fits a 55 second listening copy in the request without cutting its end",()=>{
+ const input=new Float32Array(55*24000);
+ input.fill(.25,input.length-200);
+ const encoded=wav64(input);
+ const bytes=Buffer.from(encoded,"base64");
+ expect(bytes.readUInt32LE(24)).toBe(12000);
+ expect(encoded.length).toBeLessThan(3400000);
+ expect(bytes.length).toBe(44+55*24000);
+ expect(bytes.readInt16LE(bytes.length-40)).toBeGreaterThan(7000);
+ expect(input.at(-1)).toBe(.25);
+});

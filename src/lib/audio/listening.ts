@@ -62,10 +62,28 @@ export function risk(r?:Listening){
   const speech=!r.transcript?65:r.diff.length===1?2:Math.min(32,r.diff.length*4);
   return speech+(r.compared&&r.voice==="changed"?12:0)+({fits:0,flat:5,overacted:6,wrong:9,unclear:0})[r.delivery];
 }
-export function wav64(samples:Float32Array){
+export const maxReviewSamples=2549000;
+// Only the listening copy is reduced to 12 kHz when the 24 kHz WAV would
+// exceed the route budget. Use a low-pass FIR before decimation by two.
+export function wav64(input:Float32Array){
+  if(input.length>maxReviewSamples)throw Error("Clip too long");
+  const shrink=input.length>maxReviewSamples/2;
+  let samples=input;
+  if(shrink){
+    const coeff=Array.from({length:31},(_,i)=>{
+      const x=i-15;
+      return (x===0?.45:Math.sin(.45*Math.PI*x)/(Math.PI*x))*(.54+.46*Math.cos(Math.PI*x/15));
+    });
+    samples=new Float32Array(Math.ceil(input.length/2));
+    for(let i=0;i<samples.length;i++){
+      let total=0;
+      for(let j=0;j<31;j++)total+=coeff[j]*(input[2*i+j-15]??0);
+      samples[i]=total;
+    }
+  }
   const pcm=new Int16Array(samples.length);
   for(let i=0;i<samples.length;i++)pcm[i]=Math.round(Math.max(-1,Math.min(1,samples[i]))*32767);
-  const bytes=pcm16ToWav(new Uint8Array(pcm.buffer),24000);
+  const bytes=pcm16ToWav(new Uint8Array(pcm.buffer),shrink?12000:24000);
   let s="";
   for(let i=0;i<bytes.length;i+=16384)s+=String.fromCharCode(...bytes.subarray(i,i+16384));
   return btoa(s);

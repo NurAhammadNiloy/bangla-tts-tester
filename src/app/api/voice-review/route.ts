@@ -9,7 +9,7 @@ function valid(data:unknown,max:number):data is string{
   if(typeof data!=="string"||data.length>max||data.length<64||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))return false;
   const b=Buffer.from(data,"base64");
   return b.length>44 && b.toString("ascii",0,4)==="RIFF" && b.toString("ascii",8,12)==="WAVE" &&
-    b.readUInt16LE(20)===1 && b.readUInt16LE(22)===1 && b.readUInt32LE(24)===24000 &&
+    b.readUInt16LE(20)===1 && b.readUInt16LE(22)===1 && [12000,24000].includes(b.readUInt32LE(24)) &&
     b.readUInt16LE(34)===16 && b.readUInt32LE(40)===b.length-44;
 }
 let modelCache:{id:string;until:number;source:string}|undefined;

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { voiceStats,reviewClips,type CheckInput } from "@/lib/audio/voiceCheck";
 import { chooseTargets, takePenalty, secondDirection, referenceGapMs, MAX_ALTERNATES } from "@/lib/audio/autoDirector";
 import { listen } from "@/lib/audio/reviewClient";
-import { cues, referenceFor, risk, reviewFlags, type Listening } from "@/lib/audio/listening";
+import { maxReviewSamples, cues, referenceFor, risk, reviewFlags, type Listening } from "@/lib/audio/listening";
 import Pronunciation from "./Pronunciation";
 import { makeReader, priorMood, shortDirection, type Reading } from "@/lib/spoken";
 import StoryDesk from "./StoryDesk";
@@ -447,18 +447,18 @@ function StoryVoiceApp() {
         }
         if(auto){
           const references=metrics.map((_,i)=>referenceFor(i,metrics,clips));
-          let unavailable=false;
+          let reviewErrors=0;
           async function check(i:number,pcm:Float32Array){
-            if(!deep || unavailable || stopRef.current || pcm.length>1274500)return;
+            if(!deep || reviewErrors>=2 || stopRef.current || pcm.length>maxReviewSamples)return;
             try{return await listen(apiKey,pcm,references[i],cues(list[i],score),read(list[i].text));}
-            catch{unavailable=true;return;}
+            catch{reviewErrors++;return;}
           }
           if(deep){
             setPhase("Listening");
             let index=0,finished=0;
             setProgress({done:0,total:list.length});
             const reviewNext=async()=>{
-              while(index<list.length&&!unavailable&&!stopRef.current){
+              while(index<list.length&&reviewErrors<2&&!stopRef.current){
                 const i=index++;
                 reviews[i]=await check(i,clips[i]);
                 setProgress({done:++finished,total:list.length});
@@ -959,7 +959,7 @@ function StoryVoiceApp() {
                 <p>{final.report.tried} alternate takes compared · {final.report.selected.length?"Second take used on clip "+final.report.selected.join(", "):"First takes kept"}</p>
                 {final.report.missed>0 && <p role="alert">Extra recording unavailable. Kept the first takes for {final.report.missed} clips.</p>}
                 {final.report.gap!==null && <p>Median pause {final.report.gap} ms · reference {referenceGapMs} ms</p>}
-                {final.report.deep && <p>AI reviewed {final.report.reviews.filter(Boolean).length}/{final.checks.length} clips · {final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length} voice comparisons</p>}
+                {final.report.deep && <p>AI reviewed {final.report.reviews.filter(Boolean).length}/{final.checks.length} clips · {final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length} voice comparison{final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length===1?"":"s"}</p>}
                 <p className="text-muted">Listen before publishing. AI can mishear Bangla or misjudge emotion.</p>
               </div>}
               <VoiceFinish auto={!!final.report} key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
