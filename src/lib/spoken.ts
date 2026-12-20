@@ -44,6 +44,7 @@ const cues: Record<Tone,string> = {
   relief:"relieved, relaxing", resolve:"calm and firm"
 };
 const styles:Record<string,string> = {
+  "dhaka-memory":"soft Dhaka cadence",
   emotional:"intimate", horror:"suspenseful", comedy:"wry", drama:"dramatic", narrator:"measured"
 };
 

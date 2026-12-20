@@ -12,6 +12,9 @@ it("uses a short reusable style without changing voice identity",()=>{
   const base=shortDirection(c,"dhaka-memory",{0:"natural"},{});
   expect(shortDirection({...c,text:"দুই",segIds:[6]},"dhaka-memory",{6:"natural"},{})).toBe(base);
   expect(base.length).toBeLessThan(90);
+  expect(base).toContain("Dhaka");
+  expect(shortDirection({...c,speaker:"friend"},"dhaka-memory",{0:"tease"},{})).toContain("Dhaka");
+  expect(shortDirection(c,"comedy",{0:"natural"},{})).not.toContain("Dhaka");
   expect(shortDirection({...c,segIds:[0,1]},"dhaka-memory",{0:"amused",1:"grief"},{})).toContain("line 2 restrained sadness");
   expect(shortDirection(c,"dhaka-memory",{0:"natural"},{0:"pause lightly"})).toContain("pause lightly");
 });
