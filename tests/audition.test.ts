@@ -1,4 +1,7 @@
-import {mkdirSync,writeFileSync} from "node:fs";
+import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
+import {POST as review} from "@/app/api/voice-review/route";
+import {cues,referenceFor,verdict,differences,wav64,type Listening} from "@/lib/audio/listening";
+import type {CheckInput} from "@/lib/audio/voiceCheck";
 import {it,expect} from "vitest";
 import {POST as speak} from "@/app/api/tts/route";
 import {listSpeechModels} from "@/lib/openrouter/client";
@@ -43,15 +46,11 @@ it("keeps the friend's existing audio outside the two narrator takes",()=>{
   expect(parts[0].text).toContain("এগারোটায়");
   expect(parts.every(p=>p.instructions.includes("Dhaka")&&!p.text.includes("বন্ধুর প্রশ্ন"))).toBe(true);
 });
-it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!=="true")("one short automatic scene",async()=>{
+it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!=="true")("one complete listening pilot",async()=>{
   const key=process.env.OPENROUTER_API_KEY;
   if(!key||process.env.OPENROUTER_BASE_URL)throw Error("Missing live configuration");
   const request=(body:object)=>new Request("https://localhost/",{method:"POST",headers:{"x-openrouter-key":key,"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const text=`রাত ১১টায় আম্মার পুরোনো ফোনটা চালু করলাম। আমার ছোট বোন মিতু হেসে বলল,
-“ভাইয়া, এখনো তোর নামের পাশে ওই রাগী ছবিটা আছে?”
-আমি হেসে ফেললাম। তারপর খেয়াল করলাম, আম্মা আমার নম্বরটা কী নামে সেভ করে রেখেছিল।
-বাবা।
-ফোনটা মিতুর হাতে দিয়ে জানালার কাছে গিয়ে দাঁড়ালাম।`;
+  const text=readFileSync("scripts/voice-pilot.txt","utf8").trim();
   const models=(await listSpeechModels()).filter(m=>/^google\/gemini-.*tts/.test(m.id));
   const model=models.find(m=>m.id===pickDefaultSpeechModel(models.map(x=>x.id)));
   if(!model)throw Error("No live model");
@@ -61,12 +60,15 @@ it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!==
   const score=deliveryMap(script),read=makeReader([],true);
   const list=directedChunks(script,score,{},{},true,read);
   const cast=castVoices(script.characters,model.voices);
-  if(list.length!==3||list[1].speaker==="narrator"||list.some(t=>!cast[t.speaker]))throw Error("Unexpected cast");
+  if(list.length>16||!list.length||list.some(t=>!cast[t.speaker]))throw Error("Unexpected cast");
   mkdirSync("audition",{recursive:true});
-  const rows=[];
+  const rows:CheckInput[]=[];
+  const samples:Float32Array[]=[];
+  const reviews:(Listening|undefined)[]=[];
+  const heard:Record<number,unknown>={};
   const files:{index:number;alt:boolean}[]=[];
   async function record(index:number,alt=false){
-    if(files.length>=4)throw Error("Limit");
+    if(files.length>=18)throw Error("Limit");
     const t=list[index],voice=cast[t.speaker];
     const cue=shortDirection(t,"dhaka-memory",score,{},priorMood(t,script.speakers,score,{}),voice);
     const response=await speak(request({model:model!.id,text:read(t.text),voice,sampleRate:24000,format:"pcm",instructions:alt?secondDirection(cue):cue}));
@@ -76,10 +78,29 @@ it.skipIf(process.env.VOICE_AUDITION!=="one-time"||process.env.GITHUB_ACTIONS!==
     writeFileSync("audition/"+files.length+".wav",new Uint8Array(bytes));
     files.push({index,alt});
     const mono=Float32Array.from(new Int16Array(bytes,44),v=>v/32768);
+    samples.push(mono);
     return {...voiceStats(mono,24000),group:t.speaker+"|"+voice,expressive:t.segIds.some(id=>score[id]!=="natural")};
   }
-  for(const [i] of list.entries())rows.push(await record(i));
-  const [target]=chooseTargets(list,score,rows);
-  if(target!==undefined)await record(target,true);
-  writeFileSync("audition/pilot.json",JSON.stringify({model:model.id,text,script:{characters:script.characters,segments:script.segments,speakers:script.speakers,score:script.score},cast,files}));
-},480000);
+  function save(){
+    writeFileSync("audition/pilot.json",JSON.stringify({model:model!.id,text,script:{characters:script.characters,segments:script.segments,speakers:script.speakers,score:script.score},cast,files,heard}));
+  }
+  async function check(i:number,file:number){
+    const ref=referenceFor(i,rows,samples);
+    const res=await review(request({audio:wav64(samples[file]),reference:ref?wav64(ref):undefined,moods:cues(list[i],score)}));
+    if(!res.ok){heard[file]={error:res.status};save();return;}
+    const v=verdict(await res.json());
+    heard[file]=v;
+    save();
+    return {...v,diff:differences(read(list[i].text),v.transcript),compared:!!ref};
+  }
+  for(const [i] of list.entries()){rows.push(await record(i));save();}
+  for(const [i] of list.entries()){
+    reviews[i]=await check(i,i);
+    if(i===0&&!reviews[i])break;
+  }
+  for(const i of chooseTargets(list,score,rows,reviews)){
+    await record(i,true);save();
+    if(reviews[0])await check(i,files.length-1);
+  }
+  expect(reviews.filter(Boolean)).toHaveLength(list.length);
+},1100000);

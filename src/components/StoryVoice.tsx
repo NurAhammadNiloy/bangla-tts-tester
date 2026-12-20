@@ -4,6 +4,8 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useS
 import Link from "next/link";
 import { voiceStats,reviewClips,type CheckInput } from "@/lib/audio/voiceCheck";
 import { chooseTargets, takePenalty, secondDirection, referenceGapMs, MAX_ALTERNATES } from "@/lib/audio/autoDirector";
+import { listen } from "@/lib/audio/reviewClient";
+import { cues, referenceFor, risk, reviewFlags, type Listening } from "@/lib/audio/listening";
 import Pronunciation from "./Pronunciation";
 import { makeReader, priorMood, shortDirection, type Reading } from "@/lib/spoken";
 import StoryDesk from "./StoryDesk";
@@ -59,6 +61,7 @@ function StoryVoiceApp() {
   const [generate, setGenerate] = useState(false);
   const [autoAfterKey,setAutoAfterKey]=useState(false);
   const [autoJob,setAutoJob]=useState<Script|null>(null);
+  const [deep,setDeep]=useState(true);
   const [phase,setPhase]=useState("");
   const started=useRef<Script|null>(null);
   function openSettings(resume = false, auto=false) {
@@ -363,7 +366,7 @@ function StoryVoiceApp() {
 
   /* ---------------- step 3: whole story ---------------- */
   const player = useRef<HTMLDivElement>(null);
-  const [final, setFinal] = useState<Comparison & { report?:{tried:number;selected:number[];missed:number;gap:number|null;alternates:Record<number,Blob>}; checks: {take:Take;stats:CheckInput;flags:string[];audio:Blob}[]; sample?: number; replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
+  const [final, setFinal] = useState<Comparison & { report?:{deep:boolean;reviews:(Listening|undefined)[];tried:number;selected:number[];missed:number;gap:number|null;alternates:Record<number,Blob>}; checks: {take:Take;stats:CheckInput;flags:string[];audio:Blob}[]; sample?: number; replyOnly: boolean; partial: boolean; continuous: boolean } | null>(null);
   useComparison(final);
   useEffect(() => {
     if (final && !progress) player.current?.scrollIntoView({block:"center"});
@@ -420,7 +423,8 @@ function StoryVoiceApp() {
       const playback:number[]=[];
       const metrics:CheckInput[]=[];
       const clips:Float32Array[]=[];
-      const report={tried:0,selected:[] as number[],missed:0,gap:null as number|null,alternates:{} as Record<number,Blob>};
+      const reviews:(Listening|undefined)[]=new Array(list.length);
+      const report={deep,reviews,tried:0,selected:[] as number[],missed:0,gap:null as number|null,alternates:{} as Record<number,Blob>};
       async function decode(b:Blob,i:number){
         const buf=await ctx.decodeAudioData(await b.arrayBuffer());
         const mono=new Float32Array(buf.length);
@@ -442,7 +446,28 @@ function StoryVoiceApp() {
           clips.push(clip.mono);
         }
         if(auto){
-          const targets=chooseTargets(list,score,metrics);
+          const references=metrics.map((_,i)=>referenceFor(i,metrics,clips));
+          let unavailable=false;
+          async function check(i:number,pcm:Float32Array){
+            if(!deep || unavailable || stopRef.current || pcm.length>1274500)return;
+            try{return await listen(apiKey,pcm,references[i],cues(list[i],score),read(list[i].text));}
+            catch{unavailable=true;return;}
+          }
+          if(deep){
+            setPhase("Listening");
+            let index=0,finished=0;
+            setProgress({done:0,total:list.length});
+            const reviewNext=async()=>{
+              while(index<list.length&&!unavailable&&!stopRef.current){
+                const i=index++;
+                reviews[i]=await check(i,clips[i]);
+                setProgress({done:++finished,total:list.length});
+              }
+            };
+            await Promise.all([reviewNext(),reviewNext()]);
+            if(stopRef.current)return;
+          }
+          const targets=chooseTargets(list,score,metrics,reviews);
           setPhase("Comparing takes");
           for(const [position,i] of targets.entries()){
             if(stopRef.current)return;
@@ -451,11 +476,16 @@ function StoryVoiceApp() {
             try {
               const alt=await record({...t,direction:secondDirection(instructionsFor(t))});
               const candidate=await decode(alt,i);
+              const review=await check(i,candidate.mono);
               const others=metrics.filter((_,k)=>k!==i);
               const words=read(t.text).trim().split(/\s+/).length;
               const penalty=(row:CheckInput,pcm:Float32Array)=>takePenalty(row,others,pcm.length/RATE,words);
               report.tried++;
-              if(penalty(candidate.stats,candidate.mono)<penalty(metrics[i],clips[i])){
+              const paired=reviews[i] && review;
+              const a=penalty(metrics[i],clips[i])+(paired?risk(reviews[i]):0);
+              const b=penalty(candidate.stats,candidate.mono)+(paired?risk(review):0);
+              if(b<a && (!reviews[i] || review || metrics[i].level===null)){
+                reviews[i]=review;
                 report.alternates[i]=blobs[i]!;
                 clips[i]=candidate.mono;metrics[i]=candidate.stats;blobs[i]=alt;
                 report.selected.push(i+1);
@@ -480,6 +510,10 @@ function StoryVoiceApp() {
         }
       } finally { await ctx.close(); }
       const flags=reviewClips(metrics);
+      if(auto && deep)list.forEach((_,i)=>{
+        const review=reviews[i];
+        flags[i].push(...(review?reviewFlags(review):["AI check unavailable"]));
+      });
       const checks=list.map((take,i)=>({take,stats:metrics[i],flags:flags[i],audio:blobs[i]!}));
       const result=finishAudio(parts,RATE,playback,auto);
       report.gap=result.timing?.median??null;
@@ -604,6 +638,8 @@ function StoryVoiceApp() {
             <Info title="Auto voice">AI reads the selected episode, casts speakers and directs the delivery. Compares technical quality on your device. Does not verify every spoken word. No story rewrite.</Info>
           </div>
           <p className="my-2 text-sm text-muted">নিজে থেকেই কণ্ঠ বাছবে, রেকর্ড করবে আর অডিও ঠিক করবে।</p>
+          <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-ink" checked={deep} disabled={scriptBusy} onChange={e=>setDeep(e.target.checked)}/>AI listening check · paid</label>
+          <p className="mb-3 text-xs text-muted">Checks words, voice and delivery. Sends generated audio to OpenRouter for up to one extra review per take. Transcripts are cached here.</p>
           <button type="button" onClick={()=>findCharacters(apiKey,true)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
             className="btn-primary min-h-12 w-full">{scriptBusy?"Reading…":parts.length>1?"Auto record episode "+(index+1):"Auto record story"}</button>
           <p className="mt-2 text-xs text-muted">Uses credits for one analysis, all uncached clips and up to {MAX_ALTERNATES} extra takes. Keep this page open.</p>
@@ -923,7 +959,8 @@ function StoryVoiceApp() {
                 <p>{final.report.tried} alternate takes compared · {final.report.selected.length?"Second take used on clip "+final.report.selected.join(", "):"First takes kept"}</p>
                 {final.report.missed>0 && <p role="alert">Extra recording unavailable. Kept the first takes for {final.report.missed} clips.</p>}
                 {final.report.gap!==null && <p>Median pause {final.report.gap} ms · reference {referenceGapMs} ms</p>}
-                <p className="text-muted">Checks sound and timing. Listen for pronunciation and emotion.</p>
+                {final.report.deep && <p>AI reviewed {final.report.reviews.filter(Boolean).length}/{final.checks.length} clips · {final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length} voice comparisons</p>}
+                <p className="text-muted">Listen before publishing. AI can mishear Bangla or misjudge emotion.</p>
               </div>}
               <VoiceFinish auto={!!final.report} key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
               <details className="mt-4 border-t border-line pt-3 text-sm" open={final.checks.some(c=>c.flags.length>0)}>
@@ -934,6 +971,7 @@ function StoryVoiceApp() {
                     <p className="truncate">{take.segIds[0]+1}. {take.text}</p>
                     <p className="text-muted">{voiceFor(take)} · {stats.pitch??"—"} Hz · {stats.level??"—"} dBFS · {stats.silence} ms</p>
                     {flags.length>0 && <strong>{flags.join(" · ")}</strong>}
+                    {final.report?.reviews[i] && <ReviewNote review={final.report.reviews[i]!}/>}
                     <div className="flex flex-wrap gap-3">
                       <button className="min-h-11 underline" onClick={()=>{player.current?.querySelector("audio")?.pause();playSrc("review-"+i,audio);}}>
                         {playing==="review-"+i?"Stop":"Listen to clip "+(i+1)}</button>
@@ -1042,4 +1080,13 @@ function CastCard(props: {
       </div>
     </div>
   );
+}
+
+function ReviewNote({review:r}:{review:Listening}){
+  return <div className="mt-1 break-words text-sm">
+    <p>Delivery · {r.delivery} {r.compared?" · Voice · "+r.voice:" · No reference"}</p>
+    <p lang="bn">{r.reason}</p>
+    {r.diff.length>0 && <p lang="bn">মিলিয়ে শোনো · {r.diff.slice(0,6).join(" / ")}{r.diff.length>6?" …":""}</p>}
+    <details><summary className="cursor-pointer">Heard transcript</summary><p lang="bn">{r.transcript||"No speech detected"}</p></details>
+  </div>;
 }

@@ -1,4 +1,4 @@
-name: One-time auto voice pilot
+name: One-time listening pilot
 on:
   push:
     branches: [feature/story-desk]
@@ -7,9 +7,9 @@ permissions:
   contents: read
 jobs:
   audition:
-    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '5a0508197e4a8d6cd3bb9981b28bcdad41d37801'
+    if: github.run_attempt == 1 && github.repository == 'NurAhammadNiloy/bangla-tts-tester' && github.event.before == '2c36fc42645679277a181ded8ad24446c38e16d8'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Auto-check
+          name: Listening-check
           path: audition/
           retention-days: 1
           if-no-files-found: warn

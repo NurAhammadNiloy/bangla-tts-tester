@@ -1,3 +1,4 @@
+import {risk,type Listening} from "./listening";
 import type { Chunk } from "../storyScript";
 import type { Score } from "../emotions";
 import { reviewClips, type CheckInput } from "./voiceCheck";
@@ -28,12 +29,12 @@ export function rhythm(parts: Float32Array[], rate:number) {
 
 export const MAX_ALTERNATES=2;
 
-export function chooseTargets(list:Chunk[],score:Score, rows:CheckInput[]){
+export function chooseTargets(list:Chunk[],score:Score, rows:CheckInput[], reviews:(Listening|undefined)[]=[]){
   const flags=reviewClips(rows);
   return list.map((take,i)=>{
     const moods=take.segIds.map(id=>score[id]??"natural");
     const turning=moods.some(m=>["grief","hurt","fear","tender","relief","anger"].includes(m));
-    const priority=(rows[i].level===null?100:0)+(rows[i].clipped?50:0)+
+    const priority=risk(reviews[i])*3+(rows[i].level===null?100:0)+(rows[i].clipped?50:0)+
       (flags[i].some(f=>f.endsWith("shift"))?20:0)+(turning?6:0)+
       (turning && new Set(moods).size>1?4:0)+(rows[i].silence>=1400?2:0);
     return {i,priority};

@@ -6,7 +6,7 @@ import { NextResponse, type NextRequest } from "next/server";
  * in git history and in the repo, so they can come back later).
  */
 export const OPEN_PAGES = ["/voice"];
-export const OPEN_APIS = ["/api/tts", "/api/models", "/api/generation", "/api/autotag", "/api/script"];
+export const OPEN_APIS = ["/api/tts", "/api/models", "/api/generation", "/api/autotag", "/api/script", "/api/voice-review"];
 
 export function isOpen(path: string): "page" | "api" | null {
   if (OPEN_APIS.some((p) => path === p || path.startsWith(`${p}/`))) return "api";

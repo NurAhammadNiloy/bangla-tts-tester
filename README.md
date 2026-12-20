@@ -73,3 +73,18 @@ reference. It measures the upper median of quiet runs of at least 180 ms using
 20 ms windows, 21 dB below the 85th percentile. Music affects this estimate.
 No reference recording is bundled. Listening is still needed to judge emotion,
 pronunciation, word accuracy and the cast.
+
+### AI listening check
+
+Auto mode can send generated clips for a separate, paid audio review on OpenRouter.
+Switch this off for local technical checks only. One review per uncached take,
+including up to two retakes. The review route picks an audio-capable helper from
+the live model list. It hears the clip and requested tone sequence without seeing
+the expected script. The browser aligns the transcript against the pronunciation-
+adjusted text and reports possible insertions (+), omissions (−) and replacements.
+For recurring roles, the first usable clip supplies up to six seconds of comparison
+audio. This is a listening judgement of voice continuity, not speaker authentication.
+A single spelling difference does not establish a mispronunciation. Long or
+unavailable reviews are marked, never treated as passed. Reviews are cached in
+local storage by audio and cue digest. Clear site data to remove them along with
+your saved browser key and draft. A reload does not start paid work.

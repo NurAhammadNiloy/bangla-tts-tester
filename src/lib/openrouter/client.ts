@@ -259,7 +259,7 @@ export async function chatComplete(
     apiKey: string;
     model: string;
     system: string;
-    user: string;
+    user: string | ({type:"text";text:string}|{type:"input_audio";input_audio:{data:string;format:"wav"}})[];
     temperature?: number;
     maxTokens?: number;
     /** OpenRouter structured outputs: { type: "json_schema", json_schema: { name, strict, schema } }. */
