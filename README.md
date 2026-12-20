@@ -43,3 +43,13 @@ On Audio, use Test clip beside a specific passage to make just that recording. T
 - Use Saved stories for snapshots on this device. Export and import a .golpo.json to move the script, cast and edits. The OpenRouter key and audio are excluded. Download the master separately.
 - Pace changes apply to the polished audio at assembly time, using waveform overlap to keep pitch close to the recording. The same saved clips can be reused. Try small changes first.
 - Download WAV or choose Prepare MP3, then Download MP3. MP3 encoding is local, mono at 96 kbps for app-generated masters and polished imports. The external encoder is [LAME](https://lame.sourceforge.io/) through [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs/v/1.2.7), loaded separately under its LGPL license.
+
+### Narrator continuity and voice checks
+
+New sessions enable continuous narration and automatic whole-number readings. Existing saved sessions retain the earlier plan. In Voices, Continuous narrator can join up to eight adjacent narration or self-quoted segments within 600 characters. Pauses and speaker changes still split recordings. Short cues can reflect a change from teasing to hurt or from fear to relief. Written delivery notes have priority.
+
+Pronunciation expands standalone Bangla or Latin integers up to eight digits and common abbreviations such as DVD and USB. Leading zeroes, number strings embedded in words and many formatted dates and phone numbers are left alone. Review codes and ambiguous numbers before recording. Casual wording is optional and limited to a small list. Manual readings win. The draft stays unchanged.
+
+Compare narrators plays the same selected passage using available Gemini voices. Use selects a Gemini narrator and reuses an identical test clip. A separate ElevenLabs preview appears only for an available supported model and known voice. This preview uses Bengali language selection and no Gemini instructions. New recordings spend credits.
+
+After generation Voice check measures original clips locally. Pitch and volume outliers are relative to at least three neutral clips by the same speaker and voice. Pitch is estimated from voiced windows. Volume is median active-frame RMS in dBFS. Long pauses and repeated near-full-scale peaks are marked separately. These are listening cues, not speaker identification or a verdict on acting. Listen uses the clip already loaded. Only Retake requests a paid replacement after confirmation. The previous recording can be recovered in Edit lines during the same session.

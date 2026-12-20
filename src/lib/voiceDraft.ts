@@ -16,6 +16,9 @@ export interface Session {
   pilot?: number;
   directed?: boolean;
   concise?: boolean;
+  joined?:boolean;
+  autoRead?:boolean;
+  casual?:boolean;
   rules?: Reading[];
   overrides?: Score;
   speeds?: Record<number,number>;
@@ -71,5 +74,5 @@ export function parseDraft(raw:string):Session {
     script={segments,characters:chars,speakers,score:s.score};
   }
   return {story:d.story,script,voices,presetId:d.presetId,minutes:d.minutes,selected:d.selected,notes:d.notes,
-    pilot:d.pilot,directed:d.directed===true,concise:d.concise===true,rules,speeds:d.speeds,overrides:d.overrides,pauses:d.pauses};
+    pilot:d.pilot,directed:d.directed===true,concise:d.concise===true,joined:d.joined===true,autoRead:d.autoRead===true,casual:d.casual===true,rules,speeds:d.speeds,overrides:d.overrides,pauses:d.pauses};
 }

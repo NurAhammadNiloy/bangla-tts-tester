@@ -25,16 +25,17 @@ export function deliveryMap(script: Script): Score {
   return result;
 }
 
-export function directedChunks(script: Script, score: Score, pauses: Record<number,number>, notes: Record<number,string>): Chunk[] {
+export function directedChunks(script: Script, score: Score, pauses: Record<number,number>, notes: Record<number,string>, joined=false, read:(text:string)=>string=t=>t): Chunk[] {
   const out: Chunk[] = [];
   for (const seg of script.segments) {
     const speaker = script.speakers[seg.id] ?? "narrator";
     const prev = out.at(-1);
     const last = prev?.segIds.at(-1);
     const merge = prev && last !== undefined && prev.speaker === speaker &&
-      seg.kind === "narration" && script.segments[last].kind === "narration" &&
-      prev.segIds.length < 4 && pauses[last] === undefined && !notes[seg.id]?.trim() &&
-      [...prev.text].length + [...seg.text].length + 1 <= 600;
+      ((joined && speaker==="narrator") || (seg.kind === "narration" && script.segments[last].kind === "narration")) &&
+      prev.segIds.length < (joined && speaker==="narrator" ? 8 : 4) && pauses[last] === undefined && !notes[seg.id]?.trim() &&
+      [...prev.text].length + [...seg.text].length + 1 <= 600 &&
+      [...read(prev.text+"\n"+seg.text)].length<=600;
     if (merge) {
       prev.text += "\n" + seg.text;
       prev.segIds.push(seg.id);
