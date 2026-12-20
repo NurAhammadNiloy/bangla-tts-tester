@@ -20,13 +20,13 @@ Use Node 22, run `npm ci`, then `npm run dev`. For integration testing set serve
 
 On Audio, enable **V3 · Continuous narration**. Check Last line and Request details before generating. This opt-in test only changes the pilot. The post / friend / reply opening uses dedicated directions for the narrator and prefers Charon and Achird when available. It stops at the deleted comment by default. Explicit pause overrides can introduce more cuts. For other passages the test combines compatible narrator segments at up to 600 Unicode code points and keeps different delivery notes separate. Split any single oversized segment before testing.
 
-Request details show the submitted text, voice, model, intended gap and instructions, with the most recent cache/request source in memory. A cache hit needs the same browser origin, model, voice, direction and text. Download each take before changing settings. No cross-request voice lock is guaranteed. Pauses inside one generated clip are up to the voice model.
+Request details show the submitted text, voice, model, intended gap and instructions, with the most recent cache/request source in memory. A cache hit needs the same browser origin, model, voice, direction and text. Download each take before changing settings. No cross-request voice lock is guaranteed. The model supplies the initial pauses inside a clip.
 
 ### Compare audio
 
-The player starts on Original. Choose Polished to preview gentle phrase volume adjustments and shorter quiet gaps over 520 ms within each clip. The download follows your selection. Both versions use the same generated audio and require no extra API calls. Pauses inserted between clips stay intact.
+The player starts on Cinematic for video editing. Original is the assembled source for comparison. Both reuse the same recordings. Speaker changes, narration and emotional transitions receive different gap targets. A manual pause takes priority. At normal speed the editor keeps the length of existing pauses inside takes. It estimates the position of reaction beats from Bangla punctuation, paragraph breaks and wording, and extends nearby quiet intervals of at least 420 ms. These are estimates, not word alignment. Check the listed times against the picture and download the timing CSV for added holds. Separate lines with a manual clip boundary when exact timing matters.
 
-On the story page, **Polish an existing WAV** accepts a mono WAV up to 32 MB locally without a key. An imported file has no clip boundaries, so intentional dramatic pauses can also be shortened. Use a voice-only recording and listen before exporting. Original keeps the imported file unchanged.
+On the story page, **Polish an existing WAV** accepts a mono WAV up to 32 MB locally without a key. Imported files keep their duration and receive level adjustments only because no script is available. Use a voice-only recording and listen before exporting. Original keeps the imported file unchanged.
 
 ### Story emotion
 
@@ -34,14 +34,14 @@ New casts start with Story emotion. The same analysis that finds dialogue speake
 
 Short consecutive narration lines form takes of up to four lines and 600 Unicode code points. Dialogue is separate. The Audio page shows the proposed takes and lets you test one before recording more. Use Original first to judge emotion. Classic under Voice direction keeps the earlier workflow, including the optional V3 pilot. Existing saved sessions open in Classic until switched.
 
-On Audio, use Test clip beside a specific passage to make just that recording. The same saved clip is used in the full export. Check the recording count before starting. Polished can lift sustained soft speech by up to about 7.6 dB, with smaller adjustments for brief sounds. Very quiet speech and intentional pauses can be misclassified, so Original remains available.
+On Audio, use Test clip beside a specific passage to make just that recording. The same saved clip is used in the full export. Check the recording count before starting. Cinematic can lift sustained soft speech by up to about 7.6 dB, with smaller adjustments for brief sounds. Very quiet speech and intentional pauses can be misclassified, so Original remains available.
 
 ### Recording and sharing
 
 - New Story emotion sessions use concise, reusable cues. Existing sessions keep their earlier directions. Change the toggle in Voices to compare, keeping in mind that new directions need new recordings.
 - Pronunciation replaces whole words in spoken input only. Review the affected clips before recording. Use Add or fix speakers for missing characters, selected lines or merging duplicates. A re-recording keeps one previous take available to swap back during this session.
 - Use Saved stories for snapshots on this device. Export and import a .golpo.json to move the script, cast and edits. The OpenRouter key and audio are excluded. Download the master separately.
-- Pace changes apply to the polished audio at assembly time, using waveform overlap to keep pitch close to the recording. The same saved clips can be reused. Try small changes first.
+- Pace changes apply to the cinematic audio at assembly time, using waveform overlap to keep pitch close to the recording. The same saved clips can be reused. Try small changes first.
 - Download WAV or choose Prepare MP3, then Download MP3. MP3 encoding is local, mono at 96 kbps for app-generated masters and polished imports. The external encoder is [LAME](https://lame.sourceforge.io/) through [@breezystack/lamejs](https://www.npmjs.com/package/@breezystack/lamejs/v/1.2.7), loaded separately under its LGPL license.
 
 ### Narrator continuity and voice checks
@@ -67,7 +67,7 @@ uses a distinct cache key. The lower technical penalty wins, with ties going to
 the first recording. Review both in Voice check. If an optional recording fails,
 keep the original. Manual recording does not request automatic alternatives.
 
-Original is the assembled selection. Polished also handles pauses, rumble, peaks
+Original is the assembled selection. Cinematic also handles pauses, rumble, peaks
 and strong sibilance. The pause comparison is a timing guide derived from a mixed
 reference. It measures the upper median of quiet runs of at least 180 ms using
 20 ms windows, 21 dB below the 85th percentile. Music affects this estimate.

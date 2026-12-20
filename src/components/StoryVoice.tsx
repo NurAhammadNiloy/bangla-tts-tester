@@ -13,6 +13,7 @@ import { episodes, inspectEpisode } from "@/lib/storyDesk";
 import { clipGap } from "@/lib/audio/clipGap";
 import { validateApiKey } from "@/lib/validation";
 import Info from "@/components/Info";
+import { videoJoin } from "@/lib/audio/cinematic";
 import { LocalWav, VoiceFinish, finishAudio, useComparison, type Comparison } from "./VoiceFinish";
 import type { SpeechModel } from "@/lib/openrouter/types";
 import { getKey, setKey as saveKey } from "@/lib/projects/keyStore";
@@ -139,8 +140,14 @@ function StoryVoiceApp() {
   const color = (id: string) => COLORS[Math.max(0, chars.findIndex((c) => c.id === id)) % COLORS.length];
   const automatic = useMemo<Score>(() => script ? deliveryMap(script) : {},[script]);
   const score = useMemo<Score>(() => ({...automatic,...overrides}),[automatic,overrides]);
-  const chunks = useMemo(() => !script ? [] : directed
-    ? directedChunks(script,score,pauses,notes,joined,read) : planChunks(script), [script,directed,score,pauses,notes,joined,read]);
+  const chunks = useMemo(() => {
+    if(!script) return [];
+    const plan=directed ? directedChunks(script,score,pauses,notes,joined,read) : planChunks(script);
+    return plan.map((take,i)=>{
+      const next=plan[i+1], end=take.segIds.at(-1)!;
+      return next ? {...take,pauseAfterMs:pauses[end] ?? videoJoin(take.pauseAfterMs,take.speaker!==next.speaker,score[end])} : take;
+    });
+  }, [script,directed,score,pauses,notes,joined,read]);
 
   const [expressive, setExpressive] = useState(false);
   const [v3, setV3] = useState(false);
@@ -421,6 +428,7 @@ function StoryVoiceApp() {
       const ctx = new AudioContext({ sampleRate: RATE });
       const parts: Float32Array[] = [];
       const playback:number[]=[];
+      const scenes:{text:string;emotional:boolean}[]=[];
       const metrics:CheckInput[]=[];
       const clips:Float32Array[]=[];
       const reviews:(Listening|undefined)[]=new Array(list.length);
@@ -510,6 +518,7 @@ function StoryVoiceApp() {
             if (gap.pad) parts.push(new Float32Array(gap.pad));
             start = gap.trimRight;
           }
+          scenes[parts.length]={text:list[i].text,emotional:!!metrics[i].expressive};
           playback[parts.length]=speeds[list[i].segIds[0]]??1;
           parts.push(mono.subarray(start));
         }
@@ -520,7 +529,7 @@ function StoryVoiceApp() {
         flags[i].push(...(review?reviewFlags(review):["AI check unavailable"]));
       });
       const checks=list.map((take,i)=>({take,stats:metrics[i],flags:flags[i],audio:blobs[i]!}));
-      const result=finishAudio(parts,RATE,playback,auto);
+      const result=finishAudio(parts,RATE,playback,auto,scenes);
       report.gap=result.timing?.median??null;
       setFinal({ checks,...result, report:auto?report:undefined, sample, replyOnly, continuous: !!limit && v3, partial: !!limit && limit < chunks.length });
     } catch {
@@ -642,7 +651,7 @@ function StoryVoiceApp() {
           <div className="flex items-center gap-1 font-semibold">Auto voice
             <Info title="Auto voice">AI reads the selected episode, casts speakers and directs the delivery. Compares technical quality on your device. Does not verify every spoken word. No story rewrite.</Info>
           </div>
-          <p className="my-2 text-sm text-muted">নিজে থেকেই কণ্ঠ বাছবে, রেকর্ড করবে আর অডিও ঠিক করবে।</p>
+          <p className="my-2 text-sm text-muted">ভিডিওর জন্য কণ্ঠ বাছবে, রেকর্ড করবে আর দৃশ্যের আবেগ অনুযায়ী বিরতি রাখবে।</p>
           <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-5 accent-ink" checked={deep} disabled={scriptBusy} onChange={e=>setDeep(e.target.checked)}/>AI listening check · paid</label>
           <p className="mb-3 text-xs text-muted">Checks words, voice and delivery. Sends generated audio to OpenRouter for up to one extra review per take. Transcripts are cached here.</p>
           <button type="button" onClick={()=>findCharacters(apiKey,true)} disabled={scriptBusy || !model || !episode || !!inspectEpisode(episode).error}
@@ -848,14 +857,14 @@ function StoryVoiceApp() {
                 <div className="flex items-center text-xs text-muted"><label>Pace <select aria-label={`Pace for clip ${i+1}`} className="min-h-10 rounded border border-line bg-surface px-2"
                   value={speeds[c.segIds[0]]??1} onChange={e=>{setSpeeds({...speeds,[c.segIds[0]]:Number(e.target.value)});setFinal(null);}}>
                   {[0.9,0.95,1,1.05,1.1].map(n=><option key={n} value={n}>{n}×</option>)}
-                </select></label><Info title="Pace">Only the Polished download changes. The original clip stays saved. No new voice request.</Info></div>
+                </select></label><Info title="Pace">Only the Cinematic download changes. The original clip stays saved. No new voice request.</Info></div>
                 {i < chunks.length - 1 && <div className="mt-1 flex items-center text-xs text-muted">
                   <label>Pause <select className="rounded border border-line bg-surface px-1 py-1" disabled={!!progress}
                     value={pauses[c.segIds.at(-1)!] ?? c.pauseAfterMs} onChange={e => {
                       setPauses({...pauses, [c.segIds.at(-1)!]: Number(e.target.value)});
                       setFinal(null);
                     }}>
-                    {[100,130,150,220,250,300,450,700,850,1200,1800].map(ms => <option key={ms} value={ms}>{ms} ms</option>)}
+                    {[100,130,150,220,250,300,450,700,850,1200,1500,1800,2000,2500,3000,4000,5000].map(ms => <option key={ms} value={ms}>{ms} ms</option>)}
                   </select></label>
                   <Info title="Pause">Target gap after this line in the joined audio. Cached recordings can be reused.</Info>
                 </div>}
@@ -967,7 +976,7 @@ function StoryVoiceApp() {
                 {final.report.deep && <p>AI reviewed {final.report.reviews.filter(Boolean).length}/{final.checks.length} clips · {final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length} voice comparison{final.report.reviews.filter(r=>r?.compared && r.voice!=="unclear").length===1?"":"s"}</p>}
                 <p className="text-muted">Listen before publishing. AI can mishear Bangla or misjudge emotion.</p>
               </div>}
-              <VoiceFinish auto={!!final.report} key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
+              <VoiceFinish key={final.original.url} pair={final} name={final.sample !== undefined ? `golpo-clip-${final.sample+1}` : final.replyOnly ? "golpo-reply" : final.continuous ? "golpo-v3-pilot" : final.partial ? "golpo-first-part" : "golpo-story"}/>
               <details className="mt-4 border-t border-line pt-3 text-sm" open={final.checks.some(c=>c.flags.length>0)}>
                 <summary className="cursor-pointer font-semibold">Voice check · {final.checks.filter(c=>c.flags.length).length} to review</summary>
                 <p className="my-2 text-muted">মূল ক্লিপের আনুমানিক পিচ ও ভলিউম। একই কণ্ঠের অন্তত তিনটি স্বাভাবিক ক্লিপে পার্থক্য খোঁজা হয়। কণ্ঠ বদলেছে কি না শুনে দেখো।</p>

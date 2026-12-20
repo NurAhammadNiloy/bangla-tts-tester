@@ -43,3 +43,17 @@ it("lifts a sustained soft phrase more than a brief sound without clipping", () 
   const noise = run(1200,.004);
   expect(polishTake(noise,24000)[3000]).toBeCloseTo(.004);
 });
+
+it("keeps a faint voiced sound in the middle of an otherwise silent pause", () => {
+  const tone = run(100).map((_, i) => .006 * Math.sin(2 * Math.PI * 200 * i / 24000));
+  const input = join(run(200,.1),run(450),tone,run(450),run(200,.2));
+  const out = polishTake(input,24000);
+  expect(out.length).toBe(1400 * 24);
+  expect(out.slice(650 * 24,750 * 24)).toEqual(tone);
+});
+
+it("still shortens a pause with steady low background noise", () => {
+  const noise = run(1000).map((_, i) => .002 * Math.sin(2 * Math.PI * 200 * i / 24000));
+  const out = polishTake(join(run(200,.1),noise,run(200,.1)),24000);
+  expect(out.length).toBe(870*24 + Math.round(480*24*.16));
+});

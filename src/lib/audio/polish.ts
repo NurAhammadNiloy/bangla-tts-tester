@@ -1,7 +1,7 @@
 /** Conservative local speech edit. Runs independently on each take so the
  * explicit pauses and joins in the master aren't compressed a second time.
  * The caller supplies a disposable buffer, which is compacted in place. */
-export function polishTake(samples: Float32Array, rate: number): Float32Array {
+export function polishTake(samples: Float32Array, rate: number, preservePauses = false): Float32Array {
   const ms = (n: number) => Math.round(n * rate / 1000);
   const win = ms(10);
   if (!win || !samples.length) return samples;
@@ -50,6 +50,8 @@ export function polishTake(samples: Float32Array, rate: number): Float32Array {
     start = gap.end;
   }
 
+  if (preservePauses) return samples;
+
   // Retain some variation in long pauses. Crossfade only in the quiet middle.
   let read = 0, write = 0;
   for (const gap of gaps) {
@@ -58,6 +60,19 @@ export function polishTake(samples: Float32Array, rate: number): Float32Array {
     const keep = ms(470) + Math.round((duration-ms(520))*0.16);
     const cut = gap.start + Math.floor((keep-win)/2);
     const next = cut + duration-keep;
+    // Check the cut and both crossfade windows at half the phrase detector's
+    // RMS threshold. A single noise peak shouldn't veto the entire edit.
+    let protectedSound = false;
+    for (let i = cut; i < next+win; i += win) {
+      const end = Math.min(i+win, next+win);
+      let energy = 0;
+      for (let j = i; j < end; j++) energy += samples[j] ** 2;
+      if (energy >= (end-i) * 0.0025 ** 2) {
+        protectedSound = true;
+        break;
+      }
+    }
+    if (protectedSound) continue;
     samples.copyWithin(write,read,cut);
     write += cut-read;
     for (let j = 0; j < win; j++) {
